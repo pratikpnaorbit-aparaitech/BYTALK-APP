@@ -153,7 +153,7 @@ export default function ProSubscriptionScreen({
 
   // Auto-verify when returning to app from PhonePe / Paytm / GPay / Browser
   useEffect(() => {
-    const checkPendingPayment = async () => {
+    const checkPendingPayment = async (isManual = false) => {
       let session = pendingPaymentSessionRef.current;
       if (!session && typeof window !== 'undefined' && window.localStorage) {
         try {
@@ -161,7 +161,13 @@ export default function ProSubscriptionScreen({
           if (stored) session = JSON.parse(stored);
         } catch {}
       }
-      if (!session || (!session.paymentLinkId && !session.orderId)) return;
+      if (!session || (!session.paymentLinkId && !session.orderId)) {
+        if (isManual) {
+          Alert.alert('Status Refreshed', 'No pending payments found.');
+          setShowPaymentBanner(false);
+        }
+        return;
+      }
 
       try {
         if (onRequest) {
@@ -174,6 +180,7 @@ export default function ProSubscriptionScreen({
               duration: session.duration,
             }),
           });
+
           if (statusRes?.active || statusRes?.isPaid) {
             pendingPaymentSessionRef.current = null;
             if (typeof window !== 'undefined' && window.localStorage) {
@@ -182,15 +189,49 @@ export default function ProSubscriptionScreen({
             setShowPaymentBanner(false);
             pendingSubscriptionRef.current = statusRes?.subscription;
             setShowSuccessModal(true);
+            return;
+          }
+
+          if (statusRes?.isCancelled) {
+            pendingPaymentSessionRef.current = null;
+            if (typeof window !== 'undefined' && window.localStorage) {
+              try { window.localStorage.removeItem('bytalk_pending_payment'); } catch {}
+            }
+            setShowPaymentBanner(false);
+            Alert.alert('Payment Cancelled', 'Your transaction was cancelled. No amount was charged.');
+            return;
+          }
+
+          if (statusRes?.isFailed) {
+            pendingPaymentSessionRef.current = null;
+            if (typeof window !== 'undefined' && window.localStorage) {
+              try { window.localStorage.removeItem('bytalk_pending_payment'); } catch {}
+            }
+            setShowPaymentBanner(false);
+            Alert.alert('Payment Failed', 'The payment attempt failed. Please try again with another payment method.');
+            return;
+          }
+
+          if (isManual) {
+            Alert.alert('Payment In Progress', 'Verification is still in progress. Once you complete the payment in your UPI app, it will activate automatically.');
           }
         }
       } catch (e) {
         console.log('[Auto-check payment status]', e.message);
+        if (isManual) {
+          Alert.alert('Verification Check', e.message || 'Could not reach server. Please try again in a few seconds.');
+        }
       }
     };
 
-    // Check on mount in case user returned from redirect
     checkPendingPayment();
+
+    // Auto-polling interval: check every 3.5 seconds while payment is pending
+    const pollInterval = setInterval(() => {
+      if (showPaymentBanner || pendingPaymentSessionRef.current) {
+        checkPendingPayment();
+      }
+    }, 3500);
 
     const handleAppStateChange = (nextAppState) => {
       if (nextAppState === 'active') {
@@ -200,20 +241,20 @@ export default function ProSubscriptionScreen({
 
     const sub = AppState.addEventListener('change', handleAppStateChange);
 
-    // Also listen to web focus / visibility
     if (typeof window !== 'undefined' && window.addEventListener) {
-      window.addEventListener('focus', checkPendingPayment);
-      document.addEventListener('visibilitychange', checkPendingPayment);
+      window.addEventListener('focus', () => checkPendingPayment());
+      document.addEventListener('visibilitychange', () => checkPendingPayment());
     }
 
     return () => {
+      clearInterval(pollInterval);
       sub.remove();
       if (typeof window !== 'undefined' && window.removeEventListener) {
-        window.removeEventListener('focus', checkPendingPayment);
-        document.removeEventListener('visibilitychange', checkPendingPayment);
+        window.removeEventListener('focus', () => checkPendingPayment());
+        document.removeEventListener('visibilitychange', () => checkPendingPayment());
       }
     };
-  }, [onRequest]);
+  }, [onRequest, showPaymentBanner]);
 
   const selectedPlan = activePlans.find((p) => p.id === selectedPlanId) || activePlans[0] || PRO_PLANS[0];
   const discountRate = couponApplied ? 0.25 : 0;
@@ -473,8 +514,40 @@ export default function ProSubscriptionScreen({
             </Text>
             <TouchableOpacity
               onPress={() => {
-                Alert.alert('Status Refreshed', 'No pending payments found.');
-                setShowPaymentBanner(false);
+                if (onRequest) {
+                  const session = pendingPaymentSessionRef.current;
+                  if (session) {
+                    onRequest('subscription/razorpay/check-payment-status', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        paymentLinkId: session.paymentLinkId,
+                        orderId: session.orderId,
+                        planId: session.planId,
+                        duration: session.duration,
+                      }),
+                    }).then((statusRes) => {
+                      if (statusRes?.active || statusRes?.isPaid) {
+                        pendingPaymentSessionRef.current = null;
+                        setShowPaymentBanner(false);
+                        pendingSubscriptionRef.current = statusRes?.subscription;
+                        setShowSuccessModal(true);
+                      } else if (statusRes?.isCancelled) {
+                        setShowPaymentBanner(false);
+                        Alert.alert('Payment Cancelled', 'Your transaction was cancelled. No amount was charged.');
+                      } else if (statusRes?.isFailed) {
+                        setShowPaymentBanner(false);
+                        Alert.alert('Payment Failed', 'The payment attempt failed.');
+                      } else {
+                        Alert.alert('Payment In Progress', 'Waiting for confirmation from Razorpay. Please wait a moment and tap Refresh again.');
+                      }
+                    }).catch((err) => {
+                      Alert.alert('Check Status', err.message || 'Status refreshed.');
+                    });
+                  } else {
+                    Alert.alert('Status Refreshed', 'No pending payments found.');
+                    setShowPaymentBanner(false);
+                  }
+                }
               }}
               style={styles.refreshPillButton}
             >

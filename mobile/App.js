@@ -1513,6 +1513,19 @@ function App() {
       return true;
     }
 
+    // Requirement: Only users with an active paid subscription can send friend requests (expired subscriptions cannot)
+    if (!isPaidSubscriber()) {
+      Alert.alert(
+        'Subscribe to continue',
+        'An active BYTALK PRO subscription is required to send friend requests. Please subscribe to continue.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Subscribe to continue', onPress: () => openSubscription() },
+        ]
+      );
+      return false;
+    }
+
     const optimisticRequestId = `temp-${Date.now()}`;
     try {
       setFriendRequestSentInCall(true);
@@ -1681,13 +1694,14 @@ function App() {
   };
 
   const handleStartDirectCall = (friend) => {
-    if (!isPaidSubscriber() && !hasAudioEntitlement()) {
+    // Requirement: Only users with an active paid subscription can initiate voice calls
+    if (!isPaidSubscriber()) {
       Alert.alert(
-        '👑 BYTALK PRO Required',
-        'Direct 1-on-1 calls with your practice friends require a BYTALK PRO subscription. Upgrade now to enjoy unlimited direct calls!',
+        'Subscribe to continue',
+        'An active BYTALK PRO subscription is required to initiate voice calls. Please subscribe to continue.',
         [
-          { text: 'Upgrade to PRO', onPress: () => openSubscription() },
           { text: 'Cancel', style: 'cancel' },
+          { text: 'Subscribe to continue', onPress: () => openSubscription() },
         ]
       );
       return;
@@ -1696,13 +1710,25 @@ function App() {
   };
 
   const handleStartDirectVideoCall = (friend) => {
-    if (!isPaidSubscriber() && !hasVideoEntitlement()) {
+    // Requirement: Only users with an active paid subscription can initiate video calls
+    if (!isPaidSubscriber()) {
       Alert.alert(
-        '👑 BYTALK Plus or Pro Required',
-        'Direct video calling with friends requires a BYTALK Plus or Pro subscription. Upgrade now to practice face-to-face!',
+        'Subscribe to continue',
+        'An active BYTALK Plus or Pro subscription is required to initiate video calls. Please subscribe to continue.',
         [
-          { text: 'Upgrade to PRO', onPress: () => openSubscription() },
           { text: 'Cancel', style: 'cancel' },
+          { text: 'Subscribe to continue', onPress: () => openSubscription() },
+        ]
+      );
+      return;
+    }
+    if (!hasVideoEntitlement()) {
+      Alert.alert(
+        'Video Plan Required',
+        'Direct video calling requires a BYTALK Plus or Pro subscription. Your current basic plan is audio-only. Please upgrade your plan.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Upgrade to PRO', onPress: () => openSubscription() },
         ]
       );
       return;
@@ -2295,21 +2321,43 @@ function App() {
       Alert.alert('Sign in required', 'Sign in before starting a private call.');
       return;
     }
-    const isFriend = checkIsFriend(partner);
-    if (!isFriend) {
-      if (type === 'audio' && !hasAudioEntitlement()) {
-        setSubscriptionError('Your daily 10 minutes free trial has ended. Please purchase a subscription to continue speaking practice.');
-        await openSubscription();
-        return;
-      }
-      if (type === 'video' && !hasVideoEntitlement()) {
-        setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
-        await openSubscription();
-        return;
-      }
+
+    // Requirement: Only users with an active paid subscription can initiate voice and video calls
+    if (!isPaidSubscriber()) {
+      Alert.alert(
+        'Subscribe to continue',
+        'An active BYTALK PRO subscription is required to initiate voice and video calls. Please subscribe to continue.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Subscribe to continue', onPress: () => openSubscription() },
+        ]
+      );
+      return;
     }
 
-    // Real registered co-learners only
+    // Requirement: Allow calls only between accepted friends
+    const isFriend = checkIsFriend(partner);
+    if (!isFriend) {
+      Alert.alert(
+        'Friends Only',
+        'Voice and video calls are allowed only between accepted friends. Please connect as friends first.',
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
+    if (type === 'video' && !hasVideoEntitlement()) {
+      Alert.alert(
+        'Video Plan Required',
+        'Video calling requires a BYTALK Plus or Pro subscription. Your current basic plan is audio-only. Please upgrade your plan.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Upgrade to PRO', onPress: () => openSubscription() },
+        ]
+      );
+      return;
+    }
+
     if (partner.id?.startsWith('partner_') || partner.isAi) {
       Alert.alert('Notice', 'Voice and video calling are only available with real registered co-learners.');
       return;

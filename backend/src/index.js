@@ -587,6 +587,159 @@ app.post('/api/webhooks/revenuecat', express.raw({ type: 'application/json', lim
   console.log(`RevenueCat subscription updated for account ${appUserId}: ${user.subscriptionPlan}/${user.subscriptionStatus}.`);
   return res.json({ ok: true });
 });
+app.post('/api/webhooks/razorpay', express.raw({ type: '*/*', limit: '256kb' }), async (req, res) => {
+  try {
+    const rawBody = req.body instanceof Buffer ? req.body.toString('utf8') : (typeof req.body === 'string' ? req.body : JSON.stringify(req.body));
+    const signature = req.headers['x-razorpay-signature'];
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || RAZORPAY_KEY_SECRET;
+
+    if (signature && webhookSecret) {
+      const expectedSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(rawBody)
+        .digest('hex');
+      if (signature !== expectedSignature) {
+        console.warn('[Razorpay Webhook] Invalid signature mismatch');
+        return res.status(400).json({ error: 'Invalid webhook signature' });
+      }
+    }
+
+    let payload;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return res.status(400).json({ error: 'Invalid JSON webhook payload' });
+    }
+
+    const event = payload?.event || '';
+    const payment = payload?.payload?.payment?.entity || null;
+    const order = payload?.payload?.order?.entity || null;
+    const paymentLink = payload?.payload?.payment_link?.entity || null;
+    const notes = payment?.notes || order?.notes || paymentLink?.notes || {};
+    const paymentId = payment?.id || paymentLink?.id || null;
+    const eventId = payload?.event_id || (paymentId ? (event + '_' + paymentId) : null) || ('ev_' + Date.now());
+
+    // Deduplication / Idempotency check
+    const existing = await SubscriptionEvent.findOne({ eventId });
+    if (existing) {
+      console.log('[Razorpay Webhook] Duplicate event ' + eventId + ' received; skipped without duplicate record.');
+      return res.json({ ok: true, duplicate: true, message: 'Event already processed' });
+    }
+
+    const userId = notes.userId;
+    const planId = notes.planId || '3months';
+    const duration = notes.duration || 'PRO';
+
+    if (['payment.captured', 'order.paid', 'payment_link.paid'].includes(event)) {
+      if (userId) {
+        let user = null;
+        if (mongoose.isValidObjectId(userId)) user = await User.findById(userId);
+        if (!user) user = await User.findOne({ $or: [{ email: userId }, { name: userId }] });
+
+        if (user) {
+          // If already active with this same payment ID, do not extend twice
+          const alreadyProcessed = user.subscriptionProviderPurchaseId === paymentId && user.subscriptionStatus === 'active';
+          if (!alreadyProcessed) {
+            const plan = await Plan.findOne({ id: planId }).lean();
+            const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+            const amountInRupees = (payment?.amount ? payment.amount / 100 : null) || (order?.amount ? order.amount / 100 : null) || (paymentLink?.amount ? paymentLink.amount / 100 : null) || plan?.price || 524.3;
+
+            user.subscriptionPlan = (planId === 'basic') ? 'basic' : (planId === 'plus') ? 'plus' : 'pro';
+            user.subscriptionStatus = 'active';
+            user.subscriptionProvider = 'razorpay';
+            user.subscriptionProviderCustomerId = String(user._id);
+            if (paymentId) user.subscriptionProviderPurchaseId = paymentId;
+            user.subscriptionEntitlementId = 'bytalk_pro_' + planId;
+            user.subscriptionStartedAt = now;
+            user.subscriptionExpiresAt = expiresAt;
+            user.subscriptionRenewalStatus = 'not_renewing';
+            user.subscriptionAmount = amountInRupees;
+            user.subscriptionDuration = duration;
+            await user.save();
+
+            const cached = store.users.find((u) => String(u._id) === String(user._id) || String(u.id) === String(user._id));
+            if (cached) {
+              cached.subscriptionPlan = user.subscriptionPlan;
+              cached.subscriptionStatus = user.subscriptionStatus;
+              cached.subscriptionExpiresAt = user.subscriptionExpiresAt;
+            }
+
+            auditLogs.unshift({
+              id: 'aud-' + Date.now(),
+              timestamp: new Date().toISOString(),
+              actor: user.email || user.name,
+              eventType: 'PRO_SUBSCRIPTION_PURCHASED',
+              target: duration + ' - ₹' + amountInRupees + ' (Razorpay Webhook: ' + paymentId + ')',
+            });
+
+            // WebSocket real-time unlock
+            emitToUserRooms([String(user._id), user.id, user.name], 'subscription:updated', {
+              plan: { id: user.subscriptionPlan, name: duration },
+              status: 'active',
+              expiresAt: expiresAt.toISOString(),
+              subscription: entitlementPayload(user),
+              message: '🎉 Payment confirmed! Your BYTALK subscription (' + duration + ') is now active.',
+            });
+          }
+        }
+      }
+
+      await SubscriptionEvent.create({
+        eventId,
+        provider: 'razorpay',
+        eventType: event,
+        userId: userId ? String(userId) : null,
+        planId,
+        amount: (payment?.amount ? payment.amount / 100 : 0),
+        status: 'active',
+        rawPayload: payload,
+      });
+
+      return res.json({ ok: true, processed: true });
+    }
+
+    if (event === 'payment.failed') {
+      await SubscriptionEvent.create({
+        eventId,
+        provider: 'razorpay',
+        eventType: 'payment.failed',
+        userId: userId ? String(userId) : null,
+        planId,
+        amount: (payment?.amount ? payment.amount / 100 : 0),
+        status: 'failed',
+        rawPayload: payload,
+      });
+
+      if (userId) {
+        emitToUserRooms([String(userId)], 'subscription:payment_failed', {
+          message: 'Your payment attempt was unsuccessful. Please try again.',
+          paymentId,
+        });
+      }
+
+      return res.json({ ok: true, recorded: 'failed' });
+    }
+
+    // Other events
+    await SubscriptionEvent.create({
+      eventId,
+      provider: 'razorpay',
+      eventType: event,
+      userId: userId ? String(userId) : null,
+      planId,
+      status: 'pending',
+      rawPayload: payload,
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[Razorpay Webhook Exception]', err);
+    res.status(500).json({ error: 'Webhook processing failed', details: err.message });
+  }
+});
+
 const defaultJsonParser = express.json({ limit: '128kb' });
 const messageJsonParser = express.json({ limit: '12mb' });
 app.use((req, res, next) => {
@@ -1547,6 +1700,19 @@ app.post('/api/subscription/razorpay/verify-payment', requireAuth, async (req, r
     const user = await User.findById(req.authenticatedUser.id);
     if (!user) return res.status(401).json({ error: 'User not found' });
 
+    // Deduplication check: if this payment was already processed, do not extend access twice
+    const existingEvent = await SubscriptionEvent.findOne({ eventId: razorpay_payment_id });
+    if (existingEvent || (user.subscriptionProviderPurchaseId === razorpay_payment_id && user.subscriptionStatus === 'active')) {
+      console.log('[Razorpay Verify] Payment ' + razorpay_payment_id + ' already verified for user ' + user.email + '. Preserving existing subscription.');
+      return res.json({
+        ok: true,
+        alreadyProcessed: true,
+        active: true,
+        subscription: entitlementPayload(user),
+        message: 'Payment already verified and subscription is active.',
+      });
+    }
+
     // Calculate subscription duration based on dynamic plan or fallback
     const plan = await Plan.findOne({ id: planId }).lean();
     const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
@@ -1663,6 +1829,19 @@ app.post('/api/subscription/razorpay/check-payment-status', requireAuth, async (
     }
 
     if (isPaid) {
+      // Deduplication: if user is already active for this exact payment, don't re-extend
+      const isAlreadyActiveForPayment = user.subscriptionProviderPurchaseId === paymentId && user.subscriptionStatus === 'active';
+      if (isAlreadyActiveForPayment) {
+        return res.json({
+          ok: true,
+          active: true,
+          isPaid: true,
+          alreadyActive: true,
+          subscription: entitlementPayload(user),
+          message: 'Payment confirmed and subscription active!',
+        });
+      }
+
       const plan = await Plan.findOne({ id: planId }).lean();
       const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
       const now = new Date();
@@ -1727,7 +1906,12 @@ app.post('/api/subscription/razorpay/check-payment-status', requireAuth, async (
 app.get('/api/subscription/razorpay/callback', async (req, res) => {
   const { userId, planId, duration = 'PRO' } = req.query;
   const paymentId = req.query.razorpay_payment_id || req.query.razorpay_payment_link_id;
-  const returnUrl = req.query.returnUrl || req.query.clientOrigin || '';
+  const linkStatus = String(req.query.razorpay_payment_link_status || '').toLowerCase();
+  const host = req.get('host') || 'bytalk-app.onrender.com';
+  const isLocal = host.includes('localhost') || host.includes('127.0.0.1');
+  const defaultWebOrigin = isLocal ? 'http://localhost:5173' : ('https://' + host);
+  const returnUrl = req.query.returnUrl || req.query.clientOrigin || defaultWebOrigin;
+  const isPaymentFailedOrCancelled = linkStatus === 'cancelled' || linkStatus === 'failed';
 
   if (userId) {
     try {
@@ -1769,12 +1953,21 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
     }
   }
 
+    const isSuccess = !isPaymentFailedOrCancelled;
+  const pageTitle = isSuccess ? 'Payment Successful - BYTALK' : 'Payment Status - BYTALK';
+  const headerText = isSuccess ? 'Payment Successful!' : 'Payment Cancelled or Pending';
+  const iconEmoji = isSuccess ? '🎉' : '⚠️';
+  const statusColor = isSuccess ? '#10B981' : '#F59E0B';
+  const descText = isSuccess
+    ? ('Your <strong>' + duration + '</strong> subscription is active. All premium features, voice calling, and ARYA AI are unlocked.')
+    : 'Your payment was not completed or has been cancelled. You can return to BYTALK to select a plan and try again.';
+
   const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Payment Successful - BYTALK</title>
+  <title>${pageTitle}</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -1783,12 +1976,12 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
       display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 90vh; text-align: center;
     }
     .card {
-      background: #1A1D2E; border: 1px solid #10B981; border-radius: 20px;
+      background: #1A1D2E; border: 1px solid ${statusColor}; border-radius: 20px;
       padding: 36px 28px; max-width: 420px; width: 100%;
       box-shadow: 0 10px 40px rgba(16,185,129,0.25);
     }
     .icon { font-size: 58px; margin-bottom: 12px; }
-    h2 { color: #10B981; margin: 0 0 10px 0; font-size: 26px; font-weight: 800; }
+    h2 { color: ${statusColor}; margin: 0 0 10px 0; font-size: 26px; font-weight: 800; }
     p { color: #9CA3AF; font-size: 15px; line-height: 1.5; margin: 0 0 28px 0; }
     .btn {
       background: #5843E8; color: white; display: block; width: 100%;
@@ -1806,9 +1999,9 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
 </head>
 <body>
   <div class="card">
-    <div class="icon">🎉</div>
-    <h2>Payment Successful!</h2>
-    <p>Your <strong>${duration}</strong> subscription is active. All premium features, voice calling, and ARYA AI are unlocked.</p>
+    <div class="icon">${iconEmoji}</div>
+    <h2>${headerText}</h2>
+    <p>${descText}</p>
     <button id="returnBtn" class="btn" onclick="returnToApp()">Return to BYTALK App</button>
     <a id="webFallbackLink" class="sub-link" style="display:none;" onclick="returnToApp()">Open in Web App &rarr;</a>
     <div id="statusHint" class="hint">Returning to your app automatically...</div>
@@ -1818,11 +2011,12 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
     var returnUrl = ${JSON.stringify(returnUrl || '')};
     var planId = ${JSON.stringify(planId || 'pro')};
     var duration = ${JSON.stringify(duration || 'PRO')};
+    var isSuccess = ${JSON.stringify(isSuccess)};
 
     function getWebDestination() {
       if (returnUrl && returnUrl.startsWith('http')) {
         var sep = returnUrl.indexOf('?') !== -1 ? '&' : '?';
-        return returnUrl + sep + 'payment-success=true&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration);
+        return returnUrl + sep + (isSuccess ? 'payment-success=true' : 'payment-cancelled=true') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration);
       }
       return null;
     }
@@ -1837,13 +2031,18 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
       // 1. If window was opened by the app in a popup / new window
       if (window.opener && !window.opener.closed) {
         try {
-          window.opener.postMessage({ type: 'BYTALK_PAYMENT_SUCCESS', planId: planId, duration: duration }, '*');
+          window.opener.postMessage({
+            type: isSuccess ? 'BYTALK_PAYMENT_SUCCESS' : 'BYTALK_PAYMENT_CANCELLED',
+            isSuccess: isSuccess,
+            planId: planId,
+            duration: duration
+          }, '*');
           window.close();
           return;
         } catch (e) {}
       }
 
-      // 2. If we know the web app URL
+      // 2. Direct web destination if in browser
       if (webDest) {
         window.location.href = webDest;
         return;
@@ -1854,16 +2053,19 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
       var isAndroid = /Android/i.test(ua);
       var isIOS = /iPhone|iPad|iPod/i.test(ua);
 
-      if (isAndroid) {
-        window.location.href = 'intent://payment-success#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
-        setTimeout(function() {
-          try { window.location.href = 'bytalk://payment-success'; } catch(e) {}
-        }, 500);
-        return;
-      }
+      if (isAndroid || isIOS) {
+        try {
+          if (isAndroid) {
+            window.location.href = 'intent://payment-success#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
+          } else {
+            window.location.href = 'bytalk://payment-success';
+          }
+        } catch(e) {}
 
-      if (isIOS) {
-        window.location.href = 'bytalk://payment-success';
+        // Fallback to web destination if native handler doesn't open
+        setTimeout(function() {
+          if (webDest) window.location.href = webDest;
+        }, 1200);
         return;
       }
 
@@ -2447,6 +2649,14 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
     }
     if (!sender) {
       sender = req.authenticatedUser;
+    }
+
+    // Requirement: Only users with an active paid subscription can send friend requests (expired subscriptions cannot)
+    if (!isPaidSubscriber(sender)) {
+      return res.status(403).json({
+        error: 'A BYTALK PRO subscription is required to send friend requests. Please subscribe to continue.',
+        code: 'subscription_required',
+      });
     }
 
     // Find target user safely without CastError
@@ -3634,22 +3844,62 @@ app.get('/api/admin/subscriptions', async (req, res) => {
     }).sort({ subscriptionStartedAt: -1, updatedAt: -1 }).lean();
 
     const list = subscribers.map((u) => {
-      const isStillActive = u.subscriptionStatus === 'active' && (!u.subscriptionExpiresAt || new Date(u.subscriptionExpiresAt) > new Date());
+      let status = 'expired';
+      if (u.subscriptionStatus === 'active') {
+        const isNotExpired = !u.subscriptionExpiresAt || new Date(u.subscriptionExpiresAt) > new Date();
+        status = isNotExpired ? 'active' : 'expired';
+      } else if (u.subscriptionStatus === 'pending') {
+        status = 'pending';
+      } else if (u.subscriptionStatus === 'failed') {
+        status = 'failed';
+      } else if (u.subscriptionStatus === 'cancelled') {
+        status = (!u.subscriptionExpiresAt || new Date(u.subscriptionExpiresAt) > new Date()) ? 'active' : 'expired';
+      }
+
       return {
-        id: `sub-${u._id}`,
+        id: 'sub-' + u._id,
         userId: String(u._id),
         userName: u.name,
         userEmail: u.email,
-        plan: u.subscriptionDuration || (u.subscriptionPlan === 'pro' ? '3 Months' : 'BYTALK Pro'),
+        plan: u.subscriptionDuration || (u.subscriptionPlan === 'basic' ? '1 Month Basic' : u.subscriptionPlan === 'plus' ? 'BYTALK Plus' : '3 Months Pro'),
         planId: u.subscriptionPlan || 'pro',
         provider: u.subscriptionProvider || 'razorpay',
-        purchaseId: u.subscriptionProviderPurchaseId || `sub_${String(u._id).slice(-8)}`,
-        amount: u.subscriptionAmount || (u.subscriptionPlan === 'pro' ? 524.3 : 399),
+        purchaseId: u.subscriptionProviderPurchaseId || ('sub_' + String(u._id).slice(-8)),
+        amount: u.subscriptionAmount || (u.subscriptionPlan === 'basic' ? 199 : 524.3),
         startedAt: u.subscriptionStartedAt || u.createdAt,
         expiresAt: u.subscriptionExpiresAt,
-        status: isStillActive ? 'active' : 'expired',
+        status,
       };
     });
+
+    // Also include recent failed or pending subscription events not yet captured
+    const recentFailedOrPending = await SubscriptionEvent.find({
+      status: { $in: ['failed', 'pending'] }
+    }).sort({ receivedAt: -1 }).limit(20).lean();
+
+    for (const ev of recentFailedOrPending) {
+      const alreadyInList = list.some((item) => item.purchaseId === ev.eventId);
+      if (!alreadyInList) {
+        let evUser = null;
+        if (ev.userId && mongoose.isValidObjectId(ev.userId)) {
+          evUser = await User.findById(ev.userId).lean();
+        }
+        list.push({
+          id: 'ev-' + ev._id,
+          userId: ev.userId || '—',
+          userName: evUser?.name || 'Customer',
+          userEmail: evUser?.email || '—',
+          plan: ev.planId || 'pro',
+          planId: ev.planId || 'pro',
+          provider: ev.provider || 'razorpay',
+          purchaseId: ev.eventId,
+          amount: ev.amount || 0,
+          startedAt: ev.receivedAt,
+          expiresAt: null,
+          status: ev.status, // 'failed' or 'pending'
+        });
+      }
+    }
 
     res.json({ subscriptions: list });
   } catch (err) {
@@ -4170,11 +4420,12 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
       return;
     }
 
-    // Check online status across all callee ID variants
-    const isOnline = calleeIds.some((id) => (userSockets.get(String(id).toLowerCase())?.size || userSockets.get(String(id))?.size || 0) > 0);
-    if (!isOnline) {
-      console.log(`Call invite rejected: recipient ${to} is offline.`);
-      acknowledge({ error: 'This person is offline' });
+    // Requirement: Only users with an active paid subscription can initiate voice and video calls (applies to expired subscriptions)
+    if (!isPaidSubscriber(callerDoc)) {
+      acknowledge({
+        error: 'An active BYTALK PRO subscription is required to initiate voice and video calls. Please subscribe to continue.',
+        code: 'subscription_required',
+      });
       return;
     }
 
@@ -4187,29 +4438,30 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
       ],
     });
 
-    // Audio calls: friends have free access; otherwise check free trial / subscription
-    if (type === 'audio') {
-      if (!isFriendshipAccepted && callerDoc && !canUseAudio(callerDoc)) {
-        acknowledge({
-          error: 'Your 10-minute free trial has ended. Please purchase a subscription to continue speaking practice.',
-          code: 'subscription_required',
-        });
-        return;
-      }
+    // Requirement: Calls allowed only between accepted friends
+    if (!isFriendshipAccepted) {
+      acknowledge({
+        error: 'Calls are allowed only between accepted friends. Please connect as friends first.',
+        code: 'friends_only',
+      });
+      return;
     }
 
-    // Video calls: allowed if friends, or test mode, or active Pro subscription
-    let restrictedForRecipient = false;
-    if (type === 'video') {
-      const canCallerVideo = isFriendshipAccepted || TEST_ENTITLEMENTS_ENABLED || (callerDoc && canUseVideo(callerDoc));
-      if (!canCallerVideo) {
-        acknowledge({
-          error: 'Video calling requires an active PRO subscription.',
-          code: 'video_plan_required',
-        });
-        return;
-      }
-      restrictedForRecipient = !isFriendshipAccepted && !TEST_ENTITLEMENTS_ENABLED && Boolean(calleeDoc && !canUseVideo(calleeDoc));
+    // Check online status across all callee ID variants
+    const isOnline = calleeIds.some((id) => (userSockets.get(String(id).toLowerCase())?.size || userSockets.get(String(id))?.size || 0) > 0);
+    if (!isOnline) {
+      console.log(`Call invite rejected: recipient ${to} is offline.`);
+      acknowledge({ error: 'This person is offline' });
+      return;
+    }
+
+    // Requirement: Video calls require active Plus or Pro plan (Basic plan is voice-only)
+    if (type === 'video' && !canUseVideo(callerDoc)) {
+      acknowledge({
+        error: 'Video calling requires an active Plus or Pro subscription. Please upgrade your plan.',
+        code: 'video_plan_required',
+      });
+      return;
     }
 
     const callerInCall = callerIds.some((id) => userCalls.has(String(id)));
@@ -4242,6 +4494,7 @@ callerId: callerCallId,
     }
 
     // Emit to ALL callee rooms with deduplication to ensure 100% receipt
+    const restrictedForRecipient = false;
     emitToUserRooms(calleeIds, 'call:incoming', {
       callId: call.id,
       type,

@@ -117,6 +117,17 @@ export default function CallTabScreen({
   };
 
   const handleSendRequestLocal = async (targetUser) => {
+    if (!isSubscribed) {
+      Alert.alert(
+        'Subscribe to continue',
+        'An active BYTALK PRO subscription is required to send friend requests. Please subscribe to continue.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Subscribe to continue', onPress: () => onPressUpgrade && onPressUpgrade() },
+        ]
+      );
+      return;
+    }
     const uid = targetUser.id || targetUser._id || targetUser.name || targetUser.displayName;
     if (onSendFriendRequest) {
       const requestSent = await onSendFriendRequest(targetUser);
@@ -757,7 +768,20 @@ export default function CallTabScreen({
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      onPress={() => onDirectVideoCall && onDirectVideoCall(f)}
+                      onPress={() => {
+                        if (!isSubscribed) {
+                          Alert.alert(
+                            'Subscribe to continue',
+                            'An active BYTALK Plus or Pro subscription is required to initiate video calls. Please subscribe to continue.',
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              { text: 'Subscribe to continue', onPress: () => onPressUpgrade && onPressUpgrade() },
+                            ]
+                          );
+                          return;
+                        }
+                        onDirectVideoCall && onDirectVideoCall(f);
+                      }}
                       style={styles.directVideoBtn}
                       activeOpacity={0.8}
                       accessibilityLabel={`Video call ${f.name}`}
@@ -766,7 +790,20 @@ export default function CallTabScreen({
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      onPress={() => onDirectCall && onDirectCall(f)}
+                      onPress={() => {
+                        if (!isSubscribed) {
+                          Alert.alert(
+                            'Subscribe to continue',
+                            'An active BYTALK PRO subscription is required to initiate voice calls. Please subscribe to continue.',
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              { text: 'Subscribe to continue', onPress: () => onPressUpgrade && onPressUpgrade() },
+                            ]
+                          );
+                          return;
+                        }
+                        onDirectCall && onDirectCall(f);
+                      }}
                       style={styles.directCallBtn}
                       activeOpacity={0.8}
                       accessibilityLabel={`Voice call ${f.name}`}

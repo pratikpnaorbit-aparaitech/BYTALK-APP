@@ -44,7 +44,7 @@ const userSchema = new mongoose.Schema(
     minutes: { type: Number, default: 0 },
     words: { type: Number, default: 0 },
     status: { type: String, enum: ['active', 'suspended', 'banned'], default: 'active' },
-    subscriptionPlan: { type: String, enum: ['free', 'plus', 'pro'], default: 'free' },
+    subscriptionPlan: { type: String, enum: ['free', 'basic', 'plus', 'pro', '1month', '3months', '1year'], default: 'free' },
     subscriptionStatus: { type: String, default: 'inactive' },
     subscriptionExpiresAt: { type: Date, default: null },
     subscriptionRenewalStatus: { type: String, default: 'not_applicable' },

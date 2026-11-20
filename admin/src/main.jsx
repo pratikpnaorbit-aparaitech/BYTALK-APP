@@ -711,11 +711,19 @@ function App() {
                           <span
                             className="status"
                             style={{
-                              background: sub.status === 'active' ? '#E8F9F0' : '#FFE8E6',
-                              color: sub.status === 'active' ? '#128C50' : '#D92D20',
+                              background:
+                                sub.status === 'active' ? '#E8F9F0' :
+                                sub.status === 'pending' ? '#FEF3C7' :
+                                sub.status === 'failed' ? '#FEE2E2' : '#FFE8E6',
+                              color:
+                                sub.status === 'active' ? '#128C50' :
+                                sub.status === 'pending' ? '#D97706' :
+                                sub.status === 'failed' ? '#DC2626' : '#D92D20',
+                              fontWeight: '700',
+                              textTransform: 'capitalize',
                             }}
                           >
-                            {sub.status === 'active' ? 'Active' : 'Expired'}
+                            {sub.status || 'Active'}
                           </span>
                         </td>
                         <td>
