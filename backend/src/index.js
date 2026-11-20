@@ -4129,8 +4129,19 @@ io.on('connection', (socket) => {
       return;
     }
 
-<<<<<<< HEAD
+const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
+    const calleeCallId = canonicalCallUserId(calleeDoc || targetUser, to) || String(to);
+    if (!callerCallId || !calleeCallId) {
+      acknowledge({ error: 'Calling requires a valid registered account.' });
+      return;
+    }
+    if (callerCallId === calleeCallId) {
+      acknowledge({ error: 'You cannot call yourself.' });
+      return;
+    }
+
     const callerIds = Array.from(new Set([
+      callerCallId,
       userId,
       socket.data.altUserId,
       callerDoc?._id ? String(callerDoc._id) : null,
@@ -4142,6 +4153,7 @@ io.on('connection', (socket) => {
     ].filter(Boolean).map(String)));
 
     const calleeIds = Array.from(new Set([
+      calleeCallId,
       to,
       calleeDoc?._id ? String(calleeDoc._id) : null,
       calleeDoc?.id ? String(calleeDoc.id) : null,
@@ -4151,21 +4163,6 @@ io.on('connection', (socket) => {
       targetUser?._id ? String(targetUser._id) : null,
       targetUser?.name,
     ].filter(Boolean).map(String)));
-=======
-    const callerCallId = canonicalCallUserId(callerDoc, userId);
-    const calleeCallId = canonicalCallUserId(calleeDoc || targetUser, to);
-    if (!callerCallId || !calleeCallId) {
-      acknowledge({ error: 'Calling requires a valid registered account.' });
-      return;
-    }
-    if (callerCallId === calleeCallId) {
-      acknowledge({ error: 'You cannot call yourself.' });
-      return;
-    }
-
-    const callerIds = Array.from(new Set([callerCallId, userId, socket.data.altUserId, callerDoc?.name].filter(Boolean)));
-    const calleeIds = Array.from(new Set([calleeCallId, to, calleeDoc?.name, targetUser?.name].filter(Boolean)));
->>>>>>> a9d08af21793ae58b461f6aafa1f170694145650
 
     // Check blocks
     if (callerDoc?.blockedUsers?.some((b) => calleeIds.includes(String(b))) || calleeDoc?.blockedUsers?.some((b) => callerIds.includes(String(b)))) {
@@ -4225,15 +4222,10 @@ io.on('connection', (socket) => {
     const createdAt = new Date().toISOString();
     const call = {
       id: crypto.randomUUID(),
-<<<<<<< HEAD
-      callerId: userId,
-      calleeId: to,
+callerId: callerCallId,
+      calleeId: calleeCallId,
       callerIds,
       calleeIds,
-=======
-      callerId: callerCallId,
-      calleeId: calleeCallId,
->>>>>>> a9d08af21793ae58b461f6aafa1f170694145650
       type,
       status: 'ringing',
       createdAt,
