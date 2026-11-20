@@ -26,7 +26,17 @@ import {
 } from 'lucide-react';
 import './style.css';
 
-const API = (import.meta.env.VITE_API_URL || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
+const API = (() => {
+  if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL.replace(/\/+$/, '');
+  if (typeof window !== 'undefined') {
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (isLocalhost && window.location.port !== '4000') {
+      return 'http://localhost:4000';
+    }
+    return window.location.origin;
+  }
+  return 'http://localhost:4000';
+})();
 
 function App() {
   const [tab, setTab] = useState('Overview');
@@ -77,24 +87,43 @@ function App() {
   async function load() {
     setLoading(true);
     try {
+      const safeFetch = async (endpoint, fallback) => {
+        try {
+          const res = await fetch(`${API}${endpoint}`);
+          if (!res.ok) return fallback;
+          return await res.json();
+        } catch {
+          try {
+            const relRes = await fetch(endpoint);
+            if (relRes.ok) return await relRes.json();
+          } catch {}
+          return fallback;
+        }
+      };
+
       const [sRes, uRes, subRes, pRes, rRes, repRes, audRes] = await Promise.all([
-        fetch(`${API}/api/stats`).then((r) => r.json()),
-        fetch(`${API}/api/admin/users`).then((r) => r.json()).catch(() => fetch(`${API}/api/users`).then((r) => r.json())),
-        fetch(`${API}/api/admin/subscriptions`).then((r) => r.json()).catch(() => ({ subscriptions: [] })),
-        fetch(`${API}/api/admin/plans`).then((r) => r.json()).catch(() => ({ plans: [] })),
-        fetch(`${API}/api/rooms`).then((r) => r.json()),
-        fetch(`${API}/api/reports`).then((r) => r.json()),
-        fetch(`${API}/api/admin/audit`).then((r) => r.json()).catch(() => ({ auditLogs: [] })),
+        safeFetch('/api/stats', {}),
+        safeFetch('/api/admin/users', null).then(async (u) => u || await safeFetch('/api/users', [])),
+        safeFetch('/api/admin/subscriptions', { subscriptions: [] }),
+        safeFetch('/api/admin/plans', { plans: [] }),
+        safeFetch('/api/rooms', []),
+        safeFetch('/api/reports', []),
+        safeFetch('/api/admin/audit', { auditLogs: [] }),
       ]);
 
-      setStats(sRes || {});
-      setUsers(Array.isArray(uRes) ? uRes : []);
-      setSubscriptions(subRes.subscriptions || []);
-      setPlans(pRes.plans || []);
-      setRooms(Array.isArray(rRes) ? rRes : []);
-      setReports(Array.isArray(repRes) ? repRes : []);
-      setAuditLogs(audRes.auditLogs || []);
-      setError('');
+      const hasData = (sRes && Object.keys(sRes).length > 0) || (Array.isArray(uRes) && uRes.length > 0) || (pRes?.plans && pRes.plans.length > 0);
+      if (!hasData) {
+        setError('Backend unreachable. Ensure backend is running on port 4000.');
+      } else {
+        setStats(sRes || {});
+        setUsers(Array.isArray(uRes) ? uRes : []);
+        setSubscriptions(subRes?.subscriptions || []);
+        setPlans(pRes?.plans || []);
+        setRooms(Array.isArray(rRes) ? rRes : []);
+        setReports(Array.isArray(repRes) ? repRes : []);
+        setAuditLogs(audRes?.auditLogs || []);
+        setError('');
+      }
     } catch {
       setError('Backend unreachable. Ensure backend is running on port 4000.');
     } finally {
