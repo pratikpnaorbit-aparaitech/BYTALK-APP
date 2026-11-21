@@ -4324,7 +4324,7 @@ function App() {
             <AryaHomeScreen
               user={{ displayName: name, streak }}
               request={request}
-              socket={socket}
+              socket={socketRef.current}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
                 setActiveBottomTab('pro');
@@ -7322,7 +7322,7 @@ function App() {
             <AryaHomeScreen
               user={{ displayName: name, streak }}
               request={request}
-              socket={socket}
+              socket={socketRef.current}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
                 setActiveBottomTab('pro');
