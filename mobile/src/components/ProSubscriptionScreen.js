@@ -296,7 +296,9 @@ export default function ProSubscriptionScreen({
             amount: finalPrice,
             duration: selectedPlan.duration,
             coupon: couponApplied ? 'SALE25' : null,
-            returnUrl: typeof window !== 'undefined' && window.location ? (window.location.origin + window.location.pathname) : null,
+            returnUrl: Platform.OS === 'web' && typeof window !== 'undefined' && window.location
+              ? (window.location.origin + window.location.pathname)
+              : 'bytalk://payment-success',
           }),
         });
       }

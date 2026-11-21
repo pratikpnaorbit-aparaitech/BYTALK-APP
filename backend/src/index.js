@@ -18,10 +18,184 @@ import { canonicalCallUserId } from './callIdentity.js';
 import { getOnlineObjectIds } from './onlineUserIds.js';
 import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
+import { HomepageCard } from './models/HomepageCard.js';
 import { decodePdfAttachment } from './attachments.js';
 import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining } from './subscriptions.js';
 import { AccessToken } from 'livekit-server-sdk';
 import { generateAiResponse } from './aiService.js';
+
+export const DEFAULT_HOMEPAGE_CARDS = [
+  {
+    id: 'talk_anything',
+    title: 'Talk about anything',
+    subtitle: 'Friendly, open conversation on any topic',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'chatbubbles',
+    graphic: 'people_chatting',
+    color: '#8B5CF6',
+    bgColor: '#F5F3FF',
+    starterPrompt: "Let's have an open and friendly conversation about anything on your mind!",
+    isPremium: false,
+    linkedTopic: 'talk_anything',
+    order: 1,
+    published: true,
+  },
+  {
+    id: 'daily_routine',
+    title: 'Daily routine',
+    subtitle: 'Talk about daily habits, hobbies and work',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'sunny',
+    graphic: 'person_walking',
+    color: '#3B82F6',
+    bgColor: '#EFF6FF',
+    starterPrompt: "Tell me about your daily routine. What does a typical day look like for you?",
+    isPremium: false,
+    linkedTopic: 'daily_routine',
+    order: 2,
+    published: true,
+  },
+  {
+    id: 'improve_vocabulary',
+    title: "Let's Improve vocabulary",
+    subtitle: 'Learn and practice rich everyday vocabulary',
+    level: 'Easy',
+    bars: 1,
+    category: 'Vocabulary',
+    icon: 'school',
+    graphic: 'classroom_board',
+    color: '#10B981',
+    bgColor: '#ECFDF5',
+    starterPrompt: "Let's learn and practice new vocabulary words today! What words would you like to explore?",
+    isPremium: false,
+    linkedTopic: 'improve_vocabulary',
+    order: 3,
+    published: true,
+  },
+  {
+    id: 'childhood_memory',
+    title: 'Talk about your childhood memory',
+    subtitle: 'Reminisce about unforgettable growing-up moments',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'balloon',
+    graphic: 'child_balloon',
+    color: '#F59E0B',
+    bgColor: '#FEF3C7',
+    starterPrompt: "What is one of your favorite memories from growing up as a child?",
+    isPremium: false,
+    linkedTopic: 'childhood_memory',
+    order: 4,
+    published: true,
+  },
+  {
+    id: 'travel_destinations',
+    title: 'Travel & Dream destinations',
+    subtitle: 'Share vacation stories and dream travel spots',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'airplane',
+    graphic: 'travel_world',
+    color: '#06B6D4',
+    bgColor: '#ECFEFF',
+    starterPrompt: "Where in the world would you love to travel to next, and why?",
+    isPremium: false,
+    linkedTopic: 'travel_destinations',
+    order: 5,
+    published: true,
+  },
+  {
+    id: 'movies_music',
+    title: 'Movies & Favorite music',
+    subtitle: 'Discuss favorite movies, series and songs',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'musical-notes',
+    graphic: 'headphones_music',
+    color: '#EC4899',
+    bgColor: '#FDF2F8',
+    starterPrompt: "What kind of movies or music do you enjoy listening to when you relax?",
+    isPremium: false,
+    linkedTopic: 'movies_music',
+    order: 6,
+    published: true,
+  },
+  {
+    id: 'self_introduction',
+    title: 'Tell me about yourself',
+    subtitle: 'Professional self-introduction for interviews',
+    level: 'Easy',
+    bars: 1,
+    category: 'Interview',
+    icon: 'person',
+    graphic: 'interview_handshake',
+    color: '#6366F1',
+    bgColor: '#EEF2FF',
+    starterPrompt: "Welcome to your interview practice! Please introduce yourself and your background.",
+    isPremium: true,
+    linkedTopic: 'self_introduction',
+    order: 7,
+    published: true,
+  },
+  {
+    id: 'job_interview',
+    title: 'Job interview practice',
+    subtitle: 'Practice behavioral and role-specific questions',
+    level: 'Medium',
+    bars: 2,
+    category: 'Interview',
+    icon: 'briefcase',
+    graphic: 'job_interview',
+    color: '#3B82F6',
+    bgColor: '#EFF6FF',
+    starterPrompt: "Why are you interested in this position, and what strengths make you a great fit?",
+    isPremium: true,
+    linkedTopic: 'job_interview',
+    order: 8,
+    published: true,
+  },
+  {
+    id: 'strengths_weaknesses',
+    title: 'Strengths & Weaknesses',
+    subtitle: 'Structure your answers using STAR technique',
+    level: 'Medium',
+    bars: 2,
+    category: 'Interview',
+    icon: 'ribbon',
+    graphic: 'strengths_weaknesses',
+    color: '#10B981',
+    bgColor: '#ECFDF5',
+    starterPrompt: "What do you consider your greatest strength, and what is an area you are actively improving?",
+    isPremium: true,
+    linkedTopic: 'strengths_weaknesses',
+    order: 9,
+    published: true,
+  },
+  {
+    id: 'career_aspirations',
+    title: 'Future career goals',
+    subtitle: 'Articulate 3-to-5 year career roadmaps',
+    level: 'Medium',
+    bars: 2,
+    category: 'Interview',
+    icon: 'rocket',
+    graphic: 'career_aspirations',
+    color: '#F59E0B',
+    bgColor: '#FEF3C7',
+    starterPrompt: "Where do you see your career heading in the next 3 to 5 years?",
+    isPremium: true,
+    linkedTopic: 'career_aspirations',
+    order: 10,
+    published: true,
+  },
+];
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const attachmentsDir = path.join(root, 'data', 'attachments');
@@ -478,6 +652,8 @@ try {
     console.log(`Migrated ${store.messages.length} local message(s) to MongoDB.`);
   }
 
+  
+
   // Ensure default PRO plans are seeded to MongoDB
   try {
     await Plan.createIndexes();
@@ -485,6 +661,16 @@ try {
       await Plan.updateOne({ id: p.id }, { $setOnInsert: p }, { upsert: true });
     }
     console.log('Synchronized default subscription plan(s) to MongoDB.');
+    // Ensure default homepage cards are seeded to MongoDB
+    try {
+      await HomepageCard.createIndexes();
+      for (const card of DEFAULT_HOMEPAGE_CARDS) {
+        await HomepageCard.updateOne({ id: card.id }, { $setOnInsert: card }, { upsert: true });
+      }
+      console.log('Synchronized default homepage card(s) to MongoDB.');
+    } catch (cardSeedErr) {
+      console.warn('[Homepage Cards Seed Error]', cardSeedErr.message);
+    }
   } catch (planSeedErr) {
     console.warn('[Plans Seed Error]', planSeedErr.message);
   }
@@ -508,6 +694,8 @@ async function getActivePlans() {
   const plans = await getAllPlans();
   return plans.filter((p) => p.active !== false);
 }
+
+
 
 const app = express();
 app.set('trust proxy', 1);
@@ -1969,42 +2157,66 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${pageTitle}</title>
   <style>
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      margin: 0; padding: 24px; background: #0B0F19; color: #fff;
+      background: #0B0F19; color: #FFFFFF;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 90vh; text-align: center;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 100vh; padding: 24px 16px; text-align: center;
     }
     .card {
-      background: #1A1D2E; border: 1px solid ${statusColor}; border-radius: 20px;
-      padding: 36px 28px; max-width: 420px; width: 100%;
-      box-shadow: 0 10px 40px rgba(16,185,129,0.25);
+      background: #1A1D2E; border: 1.5px solid ${statusColor}; border-radius: 24px;
+      padding: 38px 28px; max-width: 440px; width: 100%;
+      box-shadow: 0 16px 48px rgba(0,0,0,0.5), 0 0 28px rgba(16,185,129,0.15);
+      animation: popIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
     }
-    .icon { font-size: 58px; margin-bottom: 12px; }
-    h2 { color: ${statusColor}; margin: 0 0 10px 0; font-size: 26px; font-weight: 800; }
-    p { color: #9CA3AF; font-size: 15px; line-height: 1.5; margin: 0 0 28px 0; }
+    @keyframes popIn {
+      from { transform: scale(0.96); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+    .icon { font-size: 58px; margin-bottom: 14px; }
+    .badge {
+      display: inline-block; padding: 4px 12px; border-radius: 20px;
+      font-size: 11.5px; font-weight: 700; letter-spacing: 0.5px;
+      text-transform: uppercase; margin-bottom: 14px;
+      background: ${isSuccess ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)'};
+      color: ${statusColor}; border: 1px solid ${statusColor};
+    }
+    h2 { color: ${statusColor}; font-size: 26px; font-weight: 800; margin-bottom: 12px; }
+    p { color: #94A3B8; font-size: 15px; line-height: 1.55; margin-bottom: 24px; }
+    .button-group { display: flex; flex-direction: column; gap: 10px; width: 100%; }
     .btn {
-      background: #5843E8; color: white; display: block; width: 100%;
-      padding: 15px 20px; border-radius: 12px; border: none; cursor: pointer;
-      text-decoration: none; font-weight: 700; font-size: 16px; transition: all 0.2s;
+      background: #5843E8; color: white; display: flex; align-items: center; justify-content: center;
+      width: 100%; padding: 14px 20px; border-radius: 12px; border: none; cursor: pointer;
+      text-decoration: none; font-weight: 700; font-size: 15px; transition: all 0.2s;
     }
     .btn:hover { background: #4732D6; transform: translateY(-1px); }
-    .sub-link {
-      display: inline-block; margin-top: 16px; color: #818CF8; font-size: 14px;
-      text-decoration: none; font-weight: 600; cursor: pointer;
+    .btn-secondary {
+      background: #252A41; color: #E2E8F0; border: 1px solid #374151;
     }
-    .sub-link:hover { text-decoration: underline; color: #A5B4FC; }
-    .hint { margin-top: 14px; font-size: 12px; color: #6B7280; }
+    .btn-secondary:hover { background: #323854; color: #FFFFFF; }
+    .hint {
+      margin-top: 18px; font-size: 12.5px; color: #64748B; line-height: 1.5;
+    }
+    .hint strong { color: #A5B4FC; }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="icon">${iconEmoji}</div>
+    <div class="badge">${isSuccess ? 'Active Subscription' : 'Pending Verification'}</div>
     <h2>${headerText}</h2>
     <p>${descText}</p>
-    <button id="returnBtn" class="btn" onclick="returnToApp()">Return to BYTALK App</button>
-    <a id="webFallbackLink" class="sub-link" style="display:none;" onclick="returnToApp()">Open in Web App &rarr;</a>
-    <div id="statusHint" class="hint">Returning to your app automatically...</div>
+    
+    <div class="button-group">
+      <button id="returnBtn" class="btn" onclick="returnToApp()">Return to BYTALK App</button>
+      <button id="closeBtn" class="btn btn-secondary" onclick="closeOrBack()">Close This Window</button>
+    </div>
+
+    <div id="statusHint" class="hint">
+      Your subscription is safely recorded on the server.<br/>
+      If your app does not open automatically, switch back to <strong>BYTALK</strong> to see unlocked features.
+    </div>
   </div>
 
   <script>
@@ -2012,6 +2224,10 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
     var planId = ${JSON.stringify(planId || 'pro')};
     var duration = ${JSON.stringify(duration || 'PRO')};
     var isSuccess = ${JSON.stringify(isSuccess)};
+    var ua = navigator.userAgent || '';
+    var isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+    var isAndroid = /Android/i.test(ua);
+    var isIOS = /iPhone|iPad|iPod/i.test(ua);
 
     function getWebDestination() {
       if (returnUrl && returnUrl.startsWith('http')) {
@@ -2022,13 +2238,9 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
     }
 
     var webDest = getWebDestination();
-    if (webDest) {
-      var fallbackEl = document.getElementById('webFallbackLink');
-      if (fallbackEl) fallbackEl.style.display = 'inline-block';
-    }
 
     function returnToApp() {
-      // 1. If window was opened by the app in a popup / new window
+      // 1. Notify opener if opened as popup
       if (window.opener && !window.opener.closed) {
         try {
           window.opener.postMessage({
@@ -2042,52 +2254,55 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
         } catch (e) {}
       }
 
-      // 2. Direct web destination if in browser
+      // 2. On Mobile Devices: safely attempt custom scheme or intent
+      if (isMobile) {
+        var appDeepLink = 'bytalk://payment-success?status=' + (isSuccess ? 'success' : 'cancelled') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration);
+        if (isAndroid) {
+          window.location.href = 'intent://payment-success?status=' + (isSuccess ? 'success' : 'cancelled') + '&planId=' + encodeURIComponent(planId) + '#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
+        } else {
+          window.location.href = appDeepLink;
+        }
+
+        // If app doesn't take over within 1.2s, fallback to web destination if available
+        setTimeout(function() {
+          if (webDest) {
+            window.location.href = webDest;
+          }
+        }, 1200);
+        return;
+      }
+
+      // 3. Desktop / Web runtime:
       if (webDest) {
         window.location.href = webDest;
         return;
       }
 
-      // 3. Mobile devices (Android / iOS)
-      var ua = navigator.userAgent || '';
-      var isAndroid = /Android/i.test(ua);
-      var isIOS = /iPhone|iPad|iPod/i.test(ua);
-
-      if (isAndroid || isIOS) {
-        try {
-          if (isAndroid) {
-            window.location.href = 'intent://payment-success#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
-          } else {
-            window.location.href = 'bytalk://payment-success';
-          }
-        } catch(e) {}
-
-        // Fallback to web destination if native handler doesn't open
-        setTimeout(function() {
-          if (webDest) window.location.href = webDest;
-        }, 1200);
-        return;
-      }
-
-      // 4. Desktop browser fallback:
-      if (window.history.length > 2) {
-        window.history.go(-2);
-        return;
-      } else if (window.history.length > 1) {
+      if (window.history.length > 1) {
         window.history.back();
         return;
       }
 
-      // 5. Final fallback
-      window.location.href = '/';
+      window.close();
     }
 
-    // Auto-return after 1.5 seconds
-    setTimeout(function() {
+    function closeOrBack() {
       try {
-        returnToApp();
-      } catch(e) {}
-    }, 1500);
+        window.close();
+      } catch (e) {}
+      if (webDest) {
+        window.location.href = webDest;
+      } else if (window.history.length > 1) {
+        window.history.back();
+      }
+    }
+
+    // Attempt automatic return on mobile
+    if (isMobile) {
+      setTimeout(function() {
+        try { returnToApp(); } catch(e) {}
+      }, 1500);
+    }
   </script>
 </body>
 </html>`;
@@ -3991,6 +4206,297 @@ app.post('/api/admin/subscriptions/revoke', async (req, res) => {
 });
 
 // ADMIN: SUBSCRIPTION PLANS CRUD (Add, Edit, Update, Delete)
+
+// ==========================================
+// HOMEPAGE CARDS API (PUBLIC & ADMIN)
+// ==========================================
+
+// Public / User App Endpoint: Get only published homepage cards sorted by order
+app.get('/api/homepage-cards', async (req, res) => {
+  try {
+    const cards = await HomepageCard.find({ published: true }).sort({ order: 1, createdAt: 1 }).lean();
+    if (cards && cards.length > 0) {
+      return res.json({ ok: true, cards });
+    }
+    // Fallback to default cards if DB has no published cards
+    return res.json({ ok: true, cards: DEFAULT_HOMEPAGE_CARDS.filter((c) => c.published !== false) });
+  } catch (err) {
+    console.warn('[GET /api/homepage-cards error]', err.message);
+    res.json({ ok: true, cards: DEFAULT_HOMEPAGE_CARDS.filter((c) => c.published !== false) });
+  }
+});
+
+// Admin: Get all homepage cards (both published and hidden)
+app.get('/api/admin/homepage-cards', async (req, res) => {
+  try {
+    const cards = await HomepageCard.find().sort({ order: 1, createdAt: 1 }).lean();
+    res.json({ ok: true, cards });
+  } catch (err) {
+    console.error('[GET /api/admin/homepage-cards error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Create a new homepage card
+app.post('/api/admin/homepage-cards', async (req, res) => {
+  try {
+    const {
+      title,
+      subtitle = '',
+      level = 'Easy',
+      bars = 1,
+      category = 'General',
+      icon = 'chatbubbles',
+      imageUrl = null,
+      graphic = 'people_chatting',
+      color = '#8B5CF6',
+      bgColor = '#F5F3FF',
+      starterPrompt = '',
+      isPremium = false,
+      linkedTopic = '',
+      order = null,
+      published = true,
+    } = req.body || {};
+
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: 'Card title is required.' });
+    }
+
+    const cardId = req.body.id && String(req.body.id).trim()
+      ? String(req.body.id).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_')
+      : ('card_' + Date.now());
+
+    // Check if ID already exists
+    const existing = await HomepageCard.findOne({ id: cardId });
+    if (existing) {
+      return res.status(409).json({ error: 'A card with ID ' + cardId + ' already exists.' });
+    }
+
+    // Determine order
+    let finalOrder = Number(order);
+    if (!Number.isFinite(finalOrder)) {
+      const maxCard = await HomepageCard.findOne().sort({ order: -1 }).lean();
+      finalOrder = (maxCard?.order || 0) + 1;
+    }
+
+    const newCard = await HomepageCard.create({
+      id: cardId,
+      title: String(title).trim(),
+      subtitle: String(subtitle || '').trim(),
+      level: ['Easy', 'Medium', 'Hard', 'All Levels'].includes(level) ? level : 'Easy',
+      bars: Math.max(1, Math.min(3, Number(bars) || 1)),
+      category: String(category || 'General').trim(),
+      icon: String(icon || 'chatbubbles').trim(),
+      imageUrl: imageUrl ? String(imageUrl).trim() : null,
+      graphic: String(graphic || 'people_chatting').trim(),
+      color: String(color || '#8B5CF6').trim(),
+      bgColor: String(bgColor || '#F5F3FF').trim(),
+      starterPrompt: String(starterPrompt || '').trim(),
+      isPremium: Boolean(isPremium),
+      linkedTopic: String(linkedTopic || cardId).trim(),
+      order: finalOrder,
+      published: Boolean(published),
+    });
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_CREATED',
+      target: newCard.title + ' (' + newCard.id + ')',
+    });
+
+    res.status(201).json({ ok: true, card: newCard });
+  } catch (err) {
+    console.error('[POST /api/admin/homepage-cards error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Update an existing homepage card
+app.put('/api/admin/homepage-cards/:id', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    const {
+      title,
+      subtitle,
+      level,
+      bars,
+      category,
+      icon,
+      imageUrl,
+      graphic,
+      color,
+      bgColor,
+      starterPrompt,
+      isPremium,
+      linkedTopic,
+      order,
+      published,
+    } = req.body || {};
+
+    if (title !== undefined) {
+      if (!String(title).trim()) return res.status(400).json({ error: 'Title cannot be empty.' });
+      card.title = String(title).trim();
+    }
+    if (subtitle !== undefined) card.subtitle = String(subtitle).trim();
+    if (level !== undefined && ['Easy', 'Medium', 'Hard', 'All Levels'].includes(level)) card.level = level;
+    if (bars !== undefined) card.bars = Math.max(1, Math.min(3, Number(bars) || 1));
+    if (category !== undefined) card.category = String(category).trim();
+    if (icon !== undefined) card.icon = String(icon).trim();
+    if (imageUrl !== undefined) card.imageUrl = imageUrl ? String(imageUrl).trim() : null;
+    if (graphic !== undefined) card.graphic = String(graphic).trim();
+    if (color !== undefined) card.color = String(color).trim();
+    if (bgColor !== undefined) card.bgColor = String(bgColor).trim();
+    if (starterPrompt !== undefined) card.starterPrompt = String(starterPrompt).trim();
+    if (isPremium !== undefined) card.isPremium = Boolean(isPremium);
+    if (linkedTopic !== undefined) card.linkedTopic = String(linkedTopic).trim();
+    if (order !== undefined && Number.isFinite(Number(order))) card.order = Number(order);
+    if (published !== undefined) card.published = Boolean(published);
+
+    await card.save();
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_UPDATED',
+      target: card.title + ' (' + card.id + ')',
+    });
+
+    res.json({ ok: true, card });
+  } catch (err) {
+    console.error('[PUT /api/admin/homepage-cards/:id error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Toggle publish / hide status
+app.patch('/api/admin/homepage-cards/:id/publish', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    if (req.body && req.body.published !== undefined) {
+      card.published = Boolean(req.body.published);
+    } else {
+      card.published = !card.published;
+    }
+    await card.save();
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_VISIBILITY_TOGGLED',
+      target: card.title + ' -> ' + (card.published ? 'Published' : 'Hidden'),
+    });
+
+    res.json({ ok: true, card, published: card.published });
+  } catch (err) {
+    console.error('[PATCH /api/admin/homepage-cards/:id/publish error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Delete a homepage card
+app.delete('/api/admin/homepage-cards/:id', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    const title = card.title;
+    await HomepageCard.deleteOne({ _id: card._id });
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_DELETED',
+      target: title + ' (' + cardId + ')',
+    });
+
+    res.json({ ok: true, message: 'Card ' + title + ' deleted successfully.' });
+  } catch (err) {
+    console.error('[DELETE /api/admin/homepage-cards/:id error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Reorder cards (move up / down or set full list)
+app.post('/api/admin/homepage-cards/reorder', async (req, res) => {
+  try {
+    const { id, direction, cardIds } = req.body || {};
+
+    if (Array.isArray(cardIds) && cardIds.length > 0) {
+      // Bulk order assignment
+      for (let i = 0; i < cardIds.length; i++) {
+        await HomepageCard.updateOne({ id: cardIds[i] }, { order: i + 1 });
+      }
+      return res.json({ ok: true, message: 'Cards reordered successfully.' });
+    }
+
+    if (id && (direction === 'up' || direction === 'down')) {
+      const allCards = await HomepageCard.find().sort({ order: 1, createdAt: 1 });
+      const index = allCards.findIndex((c) => c.id === id || String(c._id) === id);
+
+      if (index === -1) {
+        return res.status(404).json({ error: 'Card not found.' });
+      }
+
+      const targetIndex = direction === 'up' ? index - 1 : index + 1;
+      if (targetIndex >= 0 && targetIndex < allCards.length) {
+        const currentCard = allCards[index];
+        const swapCard = allCards[targetIndex];
+
+        const tempOrder = currentCard.order;
+        currentCard.order = swapCard.order === currentCard.order
+          ? (direction === 'up' ? currentCard.order - 1 : currentCard.order + 1)
+          : swapCard.order;
+        swapCard.order = tempOrder;
+
+        await currentCard.save();
+        await swapCard.save();
+      }
+
+      auditLogs.unshift({
+        id: 'aud-' + Date.now(),
+        timestamp: new Date().toISOString(),
+        actor: 'Admin',
+        eventType: 'HOMEPAGE_CARDS_REORDERED',
+        target: 'Card ' + id + ' moved ' + direction,
+      });
+
+      return res.json({ ok: true, message: 'Card moved ' + direction + ' successfully.' });
+    }
+
+    res.status(400).json({ error: 'Invalid reorder parameters. Provide { id, direction } or { cardIds }.' });
+  } catch (err) {
+    console.error('[POST /api/admin/homepage-cards/reorder error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/admin/plans', async (req, res) => {
   try {
     const plans = await getAllPlans();

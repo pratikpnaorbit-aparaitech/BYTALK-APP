@@ -4,6 +4,8 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
+  RefreshControl,
+  Image,
   StyleSheet,
   Dimensions,
   Platform,
@@ -139,7 +141,14 @@ export const INTERVIEW_TOPICS = [
 ];
 
 // Rich, multi-layered professional illustrations matching reference Image 1
-function CardIllustration({ type, color }) {
+function CardIllustration({ type, color, icon, imageUrl }) {
+  if (imageUrl) {
+    return (
+      <View style={styles.illustrationBox}>
+        <Image source={{ uri: imageUrl }} style={{ width: 54, height: 54, borderRadius: 12, resizeMode: "cover" }} />
+      </View>
+    );
+  }
   switch (type) {
     case 'people_chatting':
       return (
@@ -378,9 +387,35 @@ export default function AryaHomeScreen({
   onPressHistory,
   isPro = false,
   freeCreditsRemaining = 5,
+  request,
 }) {
   const [activeCategory, setActiveCategory] = useState('General'); // 'General' | 'Interview'
   const [selectedTopic, setSelectedTopic] = useState(null);
+  const [dynamicCards, setDynamicCards] = useState([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const fetchCards = async () => {
+    try {
+      if (request) {
+        const res = await request('homepage-cards');
+        if (res && res.cards && Array.isArray(res.cards) && res.cards.length > 0) {
+          setDynamicCards(res.cards);
+        }
+      }
+    } catch (e) {
+      console.log('[AryaHomeScreen] fetchCards notice:', e.message);
+    }
+  };
+
+  useEffect(() => {
+    fetchCards();
+  }, [request]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await fetchCards();
+    setRefreshing(false);
+  };
 
   // Live countdown timer state (hours, minutes, seconds)
   const [timeLeft, setTimeLeft] = useState({ hours: 13, minutes: 15, seconds: 18 });
@@ -402,7 +437,22 @@ export default function AryaHomeScreen({
   }, []);
 
   const format2 = (n) => String(n).padStart(2, '0');
-  const topics = activeCategory === 'General' ? GENERAL_TOPICS : INTERVIEW_TOPICS;
+  const topics = React.useMemo(() => {
+    if (dynamicCards && dynamicCards.length > 0) {
+      const filtered = dynamicCards.filter((c) => {
+        if (c.published === false) return false;
+        if (activeCategory === 'General') {
+          return !c.category || c.category.toLowerCase() === 'general' || c.category.toLowerCase() === 'vocabulary';
+        } else {
+          return c.category && c.category.toLowerCase() === 'interview';
+        }
+      });
+      if (filtered.length > 0) {
+        return filtered.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+      }
+    }
+    return activeCategory === 'General' ? GENERAL_TOPICS : INTERVIEW_TOPICS;
+  }, [dynamicCards, activeCategory]);
   const selectPracticeMode = (mode) => {
     if (!selectedTopic) return;
     const topic = selectedTopic;
@@ -415,6 +465,7 @@ export default function AryaHomeScreen({
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#8B5CF6"]} />}
       >
         {/* Top Header with History Button (ARYA AI banner removed) */}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6 }}>
@@ -475,9 +526,11 @@ export default function AryaHomeScreen({
               accessibilityLabel={`Practice ${topic.title}`}
             >
               {/* Crown Badge floating on top center border */}
-              <View style={styles.crownBadgeFloating}>
-                <Text style={styles.crownBadgeEmoji}>👑</Text>
-              </View>
+              {Boolean(topic.isPremium || activeCategory === 'Interview') && (
+                <View style={styles.crownBadgeFloating}>
+                  <Text style={styles.crownBadgeEmoji}>👑</Text>
+                </View>
+              )}
 
               {/* Top Row: Signal Level Bars + Text */}
               <View style={styles.cardTopRow}>
@@ -493,7 +546,7 @@ export default function AryaHomeScreen({
 
               {/* Graphic Illustration with soft pastel background pill */}
               <View style={[styles.graphicArea, { backgroundColor: topic.bgColor || '#F8FAFC' }]}>
-                <CardIllustration type={topic.graphic} color={topic.color} />
+                <CardIllustration type={topic.graphic} color={topic.color} icon={topic.icon} imageUrl={topic.imageUrl} />
               </View>
 
               {/* Card Title Box: Fixed height for uniform alignment */}

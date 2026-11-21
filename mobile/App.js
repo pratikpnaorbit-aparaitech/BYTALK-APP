@@ -4290,6 +4290,7 @@ function App() {
           {screen === 'home' && (
             <AryaHomeScreen
               user={{ displayName: name, streak }}
+              request={request}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
                 setActiveBottomTab('pro');
@@ -7284,6 +7285,7 @@ function App() {
           ].includes(screen) && !(screen === 'call' && call) && !(screen === 'call-complete' && callCompletion) && (
             <AryaHomeScreen
               user={{ displayName: name, streak }}
+              request={request}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
                 setActiveBottomTab('pro');
