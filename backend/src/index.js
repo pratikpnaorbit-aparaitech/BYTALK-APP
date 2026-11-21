@@ -5214,6 +5214,18 @@ io.on('connection', (socket) => {
         return;
       }
 
+      // Check if self is already reserved in an active connecting practice match
+      const isSelfReserved = Array.from(practiceActiveMatches.values()).some((m) =>
+        m.callerId === userId || m.receiverId === userId ||
+        (socket.data.altUserId && (m.callerId === socket.data.altUserId || m.receiverId === socket.data.altUserId))
+      );
+      if (isSelfReserved) {
+        if (typeof acknowledge === 'function') {
+          acknowledge({ error: 'You are currently connecting to a practice session.' });
+        }
+        return;
+      }
+
       // Remove self from queue if already waiting
       practiceMatchQueue.delete(userId);
       if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
@@ -5221,6 +5233,7 @@ io.on('connection', (socket) => {
       // Search for an eligible partner in the queue
       let matchedCandidate = null;
       const recentPartners = practiceRecentPartners.get(userId) || new Set();
+      const isWildcardGender = (g) => !g || ['all', 'any', 'everyone', '*'].includes(String(g).toLowerCase().trim());
 
       for (const [candidateId, entry] of practiceMatchQueue.entries()) {
         if (candidateId === userId || (socket.data.altUserId && candidateId === socket.data.altUserId)) continue;
@@ -5238,18 +5251,28 @@ io.on('connection', (socket) => {
           continue;
         }
 
+        // Verify candidate is not already reserved in another active practice match
+        const isCandidateReserved = Array.from(practiceActiveMatches.values()).some((m) =>
+          m.callerId === candidateId || m.receiverId === candidateId ||
+          (entry.userDoc?._id && (m.callerId === String(entry.userDoc._id) || m.receiverId === String(entry.userDoc._id)))
+        );
+        if (isCandidateReserved) {
+          practiceMatchQueue.delete(candidateId);
+          continue;
+        }
+
         // Check blocks
         if (userDoc?.blockedUsers?.some((b) => String(b) === candidateId) || entry.userDoc?.blockedUsers?.some((b) => String(b) === userId)) {
           continue;
         }
 
-        // Gender filter matching
-        const userGender = (userDoc?.gender || '').toLowerCase();
-        const candGender = (entry.userDoc?.gender || '').toLowerCase();
-        if (preferredGender !== 'all' && candGender && candGender !== preferredGender.toLowerCase()) {
+        // Gender filter matching: 'all' and 'any' must act as wildcards
+        const userGender = (userDoc?.gender || '').toLowerCase().trim();
+        const candGender = (entry.userDoc?.gender || '').toLowerCase().trim();
+        if (!isWildcardGender(preferredGender) && candGender && candGender !== preferredGender.toLowerCase().trim()) {
           continue;
         }
-        if (entry.preferredGender !== 'all' && userGender && userGender !== entry.preferredGender.toLowerCase()) {
+        if (!isWildcardGender(entry.preferredGender) && userGender && userGender !== entry.preferredGender.toLowerCase().trim()) {
           continue;
         }
 
@@ -5290,11 +5313,13 @@ io.on('connection', (socket) => {
           receiverUserDoc = userDoc;
         }
 
-        // Store active match
+        // Reserve both users together in practiceActiveMatches so no 3rd user can interfere
         practiceActiveMatches.set(matchId, {
           matchId,
+          sessionId: matchId,
           callerId: activeCallerId,
           receiverId: activeReceiverId,
+          status: 'connecting',
           createdAt: Date.now(),
         });
 
@@ -5318,21 +5343,23 @@ io.on('connection', (socket) => {
           isPro: isPaidSubscriber(callerUserDoc),
         };
 
-        // Notify both sockets
+        // Notify both sockets using the same session ID
         emitToUser(activeCallerId, 'practice:matched', {
           matchId,
+          sessionId: matchId,
           role: 'caller',
           partner: partnerForCaller,
         });
 
         emitToUser(activeReceiverId, 'practice:matched', {
           matchId,
+          sessionId: matchId,
           role: 'receiver',
           partner: partnerForReceiver,
         });
 
         if (typeof acknowledge === 'function') {
-          acknowledge({ ok: true, matched: true, matchId, partner: userId === activeCallerId ? partnerForCaller : partnerForReceiver });
+          acknowledge({ ok: true, matched: true, matchId, sessionId: matchId, partner: userId === activeCallerId ? partnerForCaller : partnerForReceiver });
         }
       } else {
         // NO MATCH YET -> add to queue
@@ -5419,10 +5446,6 @@ io.on('connection', (socket) => {
       socket.data.altUserId,
       callerDoc?._id ? String(callerDoc._id) : null,
       callerDoc?.id ? String(callerDoc.id) : null,
-      callerDoc?.name,
-      callerDoc?.email,
-      socket.data.username,
-      socket.data.displayName,
     ].filter(Boolean).map(String)));
 
     const calleeIds = Array.from(new Set([
@@ -5430,11 +5453,8 @@ io.on('connection', (socket) => {
       to,
       calleeDoc?._id ? String(calleeDoc._id) : null,
       calleeDoc?.id ? String(calleeDoc.id) : null,
-      calleeDoc?.name,
-      calleeDoc?.email,
       targetUser?.id ? String(targetUser.id) : null,
       targetUser?._id ? String(targetUser._id) : null,
-      targetUser?.name,
     ].filter(Boolean).map(String)));
 
     // Check blocks
@@ -5497,8 +5517,21 @@ io.on('connection', (socket) => {
       return;
     }
 
-    const callerInCall = callerIds.some((id) => userCalls.has(String(id)));
-    const calleeInCall = calleeIds.some((id) => userCalls.has(String(id)));
+    const checkAndPruneInCall = (ids) => {
+      return ids.some((id) => {
+        const existingCallId = userCalls.get(String(id));
+        if (!existingCallId) return false;
+        const existingCall = activeCalls.get(existingCallId);
+        if (!existingCall || existingCall.status === 'ended' || existingCall.status === 'rejected' || existingCall.status === 'missed') {
+          userCalls.delete(String(id));
+          return false;
+        }
+        return true;
+      });
+    };
+
+    const callerInCall = checkAndPruneInCall(callerIds);
+    const calleeInCall = checkAndPruneInCall(calleeIds);
     if (callerInCall || calleeInCall) {
       acknowledge({ error: 'One of you is already on another call' });
       return;

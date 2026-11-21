@@ -2344,8 +2344,8 @@ function App() {
       return;
     }
 
-    // Requirement: Only users with an active paid subscription can initiate voice and video calls
-    if (!isPaidSubscriber()) {
+    // Requirement: Only users with an active paid subscription can initiate direct voice and video calls
+    if (!options.isPracticeCall && !isPaidSubscriber()) {
       Alert.alert(
         'Subscribe to continue',
         'An active BYTALK PRO subscription is required to initiate voice and video calls. Please subscribe to continue.',
