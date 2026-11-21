@@ -253,17 +253,8 @@ export default function CallTabScreen({
     new Map((sentRequests || []).map((r) => [String(r.id || r._id || r.requestId || r.to?.id || r.to?.name || Math.random()), r])).values()
   );
 
-  // Online friends list (at least showing demo friend Sathish if none yet in DB)
-  const displayFriends = uniqueFriends.length > 0 ? uniqueFriends : [
-    {
-      id: 'friend_sathish',
-      name: 'Sathish',
-      displayName: 'Sathish',
-      profilePhotoUrl: 'https://api.dicebear.com/7.x/avataaars/png?seed=Sathish&top=shortFlat&clothingColor=amber',
-      isPro: true,
-      online: true,
-    },
-  ];
+  // Actual online friends from database and realtime presence (strictly NO demo data)
+  const displayFriends = uniqueFriends;
 
   return (
     <View style={styles.screenContainer}>
@@ -630,11 +621,13 @@ export default function CallTabScreen({
                 >
                   Request
                 </Text>
-                <View style={styles.friendReqBadgeCircle}>
-                  <Text style={styles.friendReqBadgeCount}>
-                    {uniquePendingRequests.length > 0 ? uniquePendingRequests.length : 1}
-                  </Text>
-                </View>
+                {uniquePendingRequests.length > 0 && (
+                  <View style={styles.friendReqBadgeCircle}>
+                    <Text style={styles.friendReqBadgeCount}>
+                      {uniquePendingRequests.length}
+                    </Text>
+                  </View>
+                )}
               </View>
             </TouchableOpacity>
           </View>
@@ -673,82 +666,116 @@ export default function CallTabScreen({
               </View>
 
               {/* Online Friends List with green outline call button (Image 4) */}
-              {displayFriends.map((f) => (
-                <View key={f.id || f.name} style={styles.onlineFriendRow}>
-                  <View style={styles.friendAvatarWrapper}>
-                    <Image
-                      source={{
-                        uri:
-                          f.profilePhotoUrl ||
-                          `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(f.name)}`,
-                      }}
-                      style={styles.friendAvatarImg}
-                    />
-                    {f.isPro && (
-                      <View style={styles.friendProCrown}>
-                        <Text style={{ fontSize: 10 }}>👑</Text>
-                      </View>
-                    )}
-                  </View>
-                  <View style={styles.friendNameCol}>
-                    <Text style={styles.friendNameText}>{f.name}</Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => onDirectCall && onDirectCall(f)}
-                    style={styles.greenOutlineCallBtn}
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Call ${f.name}`}
-                  >
-                    <Ionicons name="call" size={22} color="#16A34A" />
-                  </TouchableOpacity>
+              {displayFriends.length === 0 ? (
+                <View style={styles.emptyRequestsContainer}>
+                  <Ionicons name="chatbubbles-outline" size={38} color="#94A3B8" style={{ marginBottom: 6 }} />
+                  <Text style={styles.emptyRequestsTitle}>No online friends yet</Text>
+                  <Text style={styles.emptyRequestsSubtitle}>
+                    Practice with learners in the Practice tab and add them to your friends list to call anytime!
+                  </Text>
                 </View>
-              ))}
+              ) : (
+                displayFriends.map((f) => (
+                  <View key={f.id || f.name} style={styles.onlineFriendRow}>
+                    <View style={styles.friendAvatarWrapper}>
+                      <Image
+                        source={{
+                          uri:
+                            f.profilePhotoUrl ||
+                            `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(f.name)}`,
+                        }}
+                        style={styles.friendAvatarImg}
+                      />
+                      {f.isPro && (
+                        <View style={styles.friendProCrown}>
+                          <Text style={{ fontSize: 10 }}>👑</Text>
+                        </View>
+                      )}
+                    </View>
+                    <View style={styles.friendNameCol}>
+                      <Text style={styles.friendNameText}>{f.name}</Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => onDirectCall && onDirectCall(f)}
+                      style={styles.greenOutlineCallBtn}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Call ${f.name}`}
+                    >
+                      <Ionicons name="call" size={22} color="#16A34A" />
+                    </TouchableOpacity>
+                  </View>
+                ))
+              )}
             </View>
           )}
 
           {/* If on Requests sub-tab */}
           {friendsSubTab === 'requests' && (
             <View style={{ marginTop: 12 }}>
-              <Text style={styles.requestsSectionHeader}>Incoming Friend Requests</Text>
-              {(uniquePendingRequests.length > 0 ? uniquePendingRequests : [
-                {
-                  id: 'req_srihari',
-                  from: {
-                    name: 'Srihari',
-                    displayName: 'Srihari',
-                    avatarUrl: 'https://api.dicebear.com/7.x/avataaars/png?seed=Srihari',
-                    country: 'India',
-                  },
-                },
-              ]).map((req) => (
-                <View key={req.id || req._id || Math.random()} style={styles.friendReqRow}>
-                  <Image
-                    source={{
-                      uri: req.from?.avatarUrl || req.from?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=Friend',
-                    }}
-                    style={styles.friendAvatarImg}
-                  />
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <Text style={styles.friendNameText}>{req.from?.displayName || req.from?.name || 'Co-learner'}</Text>
-                    <Text style={{ fontSize: 12, color: '#64748B' }}>Wants to practice English with you</Text>
-                  </View>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TouchableOpacity
-                      onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(req)}
-                      style={styles.acceptReqBtn}
-                    >
-                      <Text style={styles.acceptReqBtnText}>Accept</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => onDeclineFriendRequest && onDeclineFriendRequest(req)}
-                      style={styles.declineReqBtn}
-                    >
-                      <Ionicons name="close" size={16} color="#64748B" />
-                    </TouchableOpacity>
-                  </View>
+              <Text style={styles.requestsSectionHeader}>Incoming Friend Requests ({uniquePendingRequests.length})</Text>
+              {uniquePendingRequests.length === 0 ? (
+                <View style={styles.emptyRequestsContainer}>
+                  <Ionicons name="mail-unread-outline" size={38} color="#94A3B8" style={{ marginBottom: 6 }} />
+                  <Text style={styles.emptyRequestsTitle}>No friend requests yet</Text>
+                  <Text style={styles.emptyRequestsSubtitle}>
+                    When other learners send you a friend request, they will appear here.
+                  </Text>
                 </View>
-              ))}
+              ) : (
+                uniquePendingRequests.map((req) => (
+                  <View key={req.id || req._id || Math.random()} style={styles.friendReqRow}>
+                    <Image
+                      source={{
+                        uri: req.from?.avatarUrl || req.from?.profilePhotoUrl || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(req.from?.name || 'Friend')}`,
+                      }}
+                      style={styles.friendAvatarImg}
+                    />
+                    <View style={{ flex: 1, marginLeft: 12 }}>
+                      <Text style={styles.friendNameText}>{req.from?.displayName || req.from?.name || 'Co-learner'}</Text>
+                      <Text style={{ fontSize: 12, color: '#64748B' }}>Wants to practice English with you</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity
+                        onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(req)}
+                        style={styles.acceptReqBtn}
+                      >
+                        <Text style={styles.acceptReqBtnText}>Accept</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => onDeclineFriendRequest && onDeclineFriendRequest(req)}
+                        style={styles.declineReqBtn}
+                      >
+                        <Ionicons name="close" size={16} color="#64748B" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))
+              )}
+
+              {/* Sent / Outgoing requests if any */}
+              {uniqueSentRequests.length > 0 && (
+                <View style={{ marginTop: 22 }}>
+                  <Text style={styles.requestsSectionHeader}>Sent Requests ({uniqueSentRequests.length})</Text>
+                  {uniqueSentRequests.map((req) => (
+                    <View key={req.id || req._id || Math.random()} style={styles.friendReqRow}>
+                      <Image
+                        source={{
+                          uri: req.to?.avatarUrl || req.to?.profilePhotoUrl || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(req.to?.name || 'Friend')}`,
+                        }}
+                        style={styles.friendAvatarImg}
+                      />
+                      <View style={{ flex: 1, marginLeft: 12 }}>
+                        <Text style={styles.friendNameText}>{req.to?.displayName || req.to?.name || 'Co-learner'}</Text>
+                        <Text style={{ fontSize: 12, color: '#64748B' }}>Invitation pending</Text>
+                      </View>
+                      <View style={styles.sentPendingBadge}>
+                        <Text style={styles.sentPendingBadgeText}>Pending</Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
           )}
         </ScrollView>
@@ -1713,5 +1740,42 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
     color: '#64748B',
+  },
+  emptyRequestsContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 32,
+    paddingHorizontal: 20,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: 10,
+  },
+  emptyRequestsTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#334155',
+    marginBottom: 4,
+  },
+  emptyRequestsSubtitle: {
+    fontSize: 13,
+    color: '#94A3B8',
+    textAlign: 'center',
+    lineHeight: 18,
+    maxWidth: 270,
+  },
+  sentPendingBadge: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  sentPendingBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#3B82F6',
   },
 });

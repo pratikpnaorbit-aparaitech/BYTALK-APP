@@ -22,6 +22,7 @@ import {
   Modal,
   Animated,
   Keyboard,
+  AppState,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -1073,21 +1074,13 @@ function App() {
 
     // If realtime socket is connected, enter the practice matching queue
     if (socketRef.current?.connected) {
+      ringtoneManager.stopRinging();
       socketRef.current.emit('practice:find_partner', { preferredGender: filters.gender || 'all' }, (ack) => {
         if (ack?.error) {
           setIsMatchingCall(false);
           Alert.alert('Matching Notice', ack.error);
         }
       });
-
-      const onMatched = ({ matchId, role, partner }) => {
-        setIsMatchingCall(false);
-        if (role === 'caller' && partner) {
-          startCall(partner, 'audio', { isPracticeCall: true, matchId });
-        }
-      };
-
-      socketRef.current.once('practice:matched', onMatched);
       return;
     }
 
@@ -1163,7 +1156,9 @@ function App() {
 
   const handleCancelPracticeMatch = () => {
     socketRef.current?.emit('practice:cancel');
+    practiceMatchRef.current = null;
     setIsMatchingCall(false);
+    ringtoneManager.stopRinging();
   };
   const [sessionChecking, setSessionChecking] = useState(true);
   const [userId, setUserId] = useState(null);
@@ -1285,6 +1280,7 @@ function App() {
   const discoverRequestRef = useRef(0);
   const seenMessageIdsRef = useRef(new Set());
   const speechRecognitionRef = useRef(null);
+  const practiceMatchRef = useRef(null);
   selectedRef.current = selected;
   userIdRef.current = userId;
   screenRef.current = screen;
@@ -2413,7 +2409,15 @@ function App() {
       });
       localStreamRef.current = stream;
       setLocalStream(stream);
-      const initialCall = { id: null, peer: partner, type, direction: 'outgoing', status: 'Calling' };
+      const initialCall = {
+        id: null,
+        peer: partner,
+        type,
+        direction: 'outgoing',
+        status: options.isPracticeCall ? 'Connecting' : 'Calling',
+        isPracticeCall: Boolean(options.isPracticeCall),
+        matchId: options.matchId || null,
+      };
       callRef.current = initialCall;
       updateCall(initialCall);
       setCallNotice(type === 'video' && !stream.getVideoTracks().length
@@ -2451,10 +2455,20 @@ function App() {
           }
         }
       }
-      const ringingCall = { ...(callRef.current || initialCall), id: result.callId, status: 'Ringing' };
+      const ringingCall = {
+        ...(callRef.current || initialCall),
+        id: result.callId,
+        status: options.isPracticeCall ? 'Connecting' : 'Ringing',
+        isPracticeCall: Boolean(options.isPracticeCall),
+        matchId: options.matchId || null,
+      };
       callRef.current = ringingCall;
       updateCall(ringingCall);
-      ringtoneManager.startRinging({ direction: 'outgoing' });
+      if (options.isPracticeCall) {
+        ringtoneManager.stopRinging();
+      } else {
+        ringtoneManager.startRinging({ direction: 'outgoing' });
+      }
       const queuedCandidates = pendingOutgoingIceRef.current.splice(0);
       for (const candidate of queuedCandidates) {
         socketRef.current?.emit('call:signal', {
@@ -2487,32 +2501,34 @@ function App() {
     }
   }
 
-  async function acceptCall() {
+  async function acceptCall(opts = {}) {
     stopSpeech();
     ringtoneManager.stopRinging();
+    const callId = opts.incomingCallId || callRef.current?.id;
+    const callType = opts.incomingType || callRef.current?.type || 'audio';
     const incoming = callRef.current;
-    if (!incoming?.id || incoming.direction !== 'incoming') return;
+    if (!callId || (incoming && incoming.direction !== 'incoming')) return;
     setCallCompletion(null);
     setScreen('call');
     try {
       const rtcConfig = await request('rtc-config');
       iceServersRef.current = rtcConfig.iceServers || [];
-      const stream = await getLocalMediaStream(incoming.type);
+      const stream = await getLocalMediaStream(callType);
       localStreamRef.current = stream;
       setLocalStream(stream);
       setCameraEnabled(stream.getVideoTracks().length > 0);
-      if (incoming.type === 'video' && !stream.getVideoTracks().length) {
+      if (callType === 'video' && !stream.getVideoTracks().length) {
         setCallNotice('Camera unavailable; accepting with audio only.');
       }
       const speaker = true; // Default speakerphone on for clear practice
-      startAudioRoute(incoming.type, speaker);
+      startAudioRoute(callType, speaker);
       setSpeakerEnabled(speaker);
-      createCallPeer(incoming.id, stream, iceServersRef.current);
-      await emitWithAck('call:accept', { callId: incoming.id });
-      updateCall((previous) => previous ? { ...previous, status: 'Connecting' } : previous);
+      createCallPeer(callId, stream, iceServersRef.current);
+      await emitWithAck('call:accept', { callId });
+      updateCall((previous) => previous ? { ...previous, id: callId, status: 'Connecting' } : previous);
     } catch (error) {
       releaseCallMedia();
-      socketRef.current?.emit('call:reject', { callId: incoming.id });
+      socketRef.current?.emit('call:reject', { callId });
       finishCallLocally('Ended', error.message || 'Could not accept this call.');
     }
   }
@@ -2749,24 +2765,43 @@ function App() {
         if (from === selectedRef.current.id) setTyping(Boolean(isTyping));
       });
       socket.on('call:incoming', (incoming) => {
-        console.log('[BYTALK call] incoming call received', { callId: incoming.callId, type: incoming.type });
+        console.log('[BYTALK call] incoming call received', { callId: incoming.callId, type: incoming.type, isPractice: incoming.isPracticeCall });
         setFriendRequestSentInCall(false);
         ringtoneManager.stopRinging();
         if (callRef.current?.id === incoming.callId && callRef.current?.status === 'Connected') return;
         const peer = partnersRef.current.find((partner) => String(partner.id) === String(incoming.caller?.id)) || incoming.caller;
         setSelected(peer);
-        updateCall({
-          id: incoming.callId,
-          peer,
-          type: incoming.type,
-          direction: 'incoming',
-          status: 'Ringing',
-          restricted: Boolean(incoming.restricted),
-        });
-        setCallNotice(incoming.restrictionReason || '');
-        setScreen('call');
-        ringtoneManager.startRinging({ direction: 'incoming' });
-        notifyIncomingCall(incoming);
+
+        const isPractice = Boolean(incoming.isPracticeCall || practiceMatchRef.current === incoming.matchId);
+        if (isPractice) {
+          // Practice Call: Keep ringtone OFF, status is 'Connecting', and auto-accept directly
+          const connectingCall = {
+            id: incoming.callId,
+            peer,
+            type: incoming.type || 'audio',
+            direction: 'incoming',
+            status: 'Connecting',
+            isPracticeCall: true,
+            matchId: incoming.matchId,
+          };
+          callRef.current = connectingCall;
+          updateCall(connectingCall);
+          setScreen('call');
+          acceptCall({ incomingCallId: incoming.callId, incomingType: incoming.type || 'audio' });
+        } else {
+          updateCall({
+            id: incoming.callId,
+            peer,
+            type: incoming.type,
+            direction: 'incoming',
+            status: 'Ringing',
+            restricted: Boolean(incoming.restricted),
+          });
+          setCallNotice(incoming.restrictionReason || '');
+          setScreen('call');
+          ringtoneManager.startRinging({ direction: 'incoming' });
+          notifyIncomingCall(incoming);
+        }
       });
       socket.on('call:accepted', ({ callId }) => {
         console.log('[BYTALK call] call accepted', { callId, userId });
@@ -2826,6 +2861,39 @@ function App() {
             ? 'The media connection could not be established.'
             : '';
         finishCallLocally(status === 'missed' ? 'Missed' : status === 'rejected' ? 'Rejected' : 'Ended', message, { endedAt, durationSeconds });
+      });
+      socket.on('practice:matched', ({ matchId, role, partner }) => {
+        console.log('[BYTALK socket] practice:matched received', { matchId, role, partner });
+        setIsMatchingCall(false);
+        ringtoneManager.stopRinging();
+        practiceMatchRef.current = matchId;
+
+        if (role === 'caller' && partner) {
+          startCall(partner, 'audio', { isPracticeCall: true, matchId });
+        } else if (partner) {
+          setSelected(partner);
+          const initialConnecting = {
+            id: null,
+            peer: partner,
+            type: 'audio',
+            direction: 'incoming',
+            status: 'Connecting',
+            isPracticeCall: true,
+            matchId,
+          };
+          callRef.current = initialConnecting;
+          updateCall(initialConnecting);
+          setScreen('call');
+        }
+      });
+      socket.on('practice:cancelled', (payload) => {
+        console.log('[BYTALK socket] practice:cancelled received', payload);
+        setIsMatchingCall(false);
+        ringtoneManager.stopRinging();
+        practiceMatchRef.current = null;
+        if (callRef.current?.isPracticeCall && callRef.current?.status !== 'Connected') {
+          finishCallLocally('Ended', 'Practice partner cancelled or went offline.');
+        }
       });
       socket.on('subscription:updated', (payload) => {
         console.log('[BYTALK socket] subscription:updated received', payload);
@@ -2952,11 +3020,39 @@ function App() {
   useEffect(() => {
     const handleDeepLink = async (event) => {
       const url = event?.url;
-      if (url && (url.includes('payment-success') || url.includes('payment_id'))) {
-        try {
-          await loadSubscription();
-          Alert.alert('🎉 PRO Activated!', 'Your payment was confirmed. All features are now unlocked!');
-        } catch {}
+      if (!url) return;
+      console.log('[BYTALK deep link]', url);
+
+      if (url.includes('subscription') || url.includes('payment-success') || url.includes('payment_id')) {
+        // Direct user to Subscription screen
+        setActiveBottomTab('pro');
+        setScreen('premium');
+
+        const isCancelled = url.includes('status=cancelled') || url.includes('payment-cancelled');
+        const isPending = url.includes('status=pending') || url.includes('verification_in_progress');
+
+        if (isCancelled) {
+          Alert.alert('Payment Notice', 'Payment was cancelled or not completed. You can select a plan to try again anytime.');
+        } else if (isPending) {
+          Alert.alert('Payment Pending', 'Payment verification in progress. Refreshing your subscription status...');
+          let pollAttempts = 0;
+          const pollTimer = setInterval(async () => {
+            pollAttempts++;
+            try {
+              const sub = await loadSubscription();
+              if (sub?.isPaidSubscriber || sub?.active || sub?.status === 'active') {
+                clearInterval(pollTimer);
+                Alert.alert('🎉 PRO Activated!', 'Your payment was confirmed. All features are now unlocked!');
+              }
+            } catch {}
+            if (pollAttempts >= 5) clearInterval(pollTimer);
+          }, 2000);
+        } else {
+          try {
+            await loadSubscription();
+            Alert.alert('🎉 PRO Activated!', 'Your payment was confirmed. All features are now unlocked!');
+          } catch {}
+        }
       } else if (url && (url.includes('friend') || url.includes('requestId') || url.includes('friendId'))) {
         try {
           const parsed = new URL(url.replace('bytalk://', 'https://bytalk.practice/'));
@@ -2983,7 +3079,7 @@ function App() {
 
     let onMsg = null;
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      if (window.location?.href && (window.location.href.includes('payment-success') || window.location.href.includes('payment_id'))) {
+      if (window.location?.href && (window.location.href.includes('payment-success') || window.location.href.includes('subscription') || window.location.href.includes('payment_id'))) {
         handleDeepLink({ url: window.location.href });
       }
       onMsg = (e) => {
@@ -3001,6 +3097,18 @@ function App() {
         window.removeEventListener('message', onMsg);
       }
     };
+  }, []);
+
+  // When app opens or resumes from background, refresh subscription & friends automatically
+  useEffect(() => {
+    const handleAppStateChange = (nextAppState) => {
+      if (nextAppState === 'active') {
+        loadSubscription().catch(() => {});
+        loadFriends().catch(() => {});
+      }
+    };
+    const sub = AppState.addEventListener('change', handleAppStateChange);
+    return () => sub.remove();
   }, []);
 
   // Unlock web audio playback on first user touch/click
@@ -6100,8 +6208,8 @@ function App() {
               {/* Hidden CallAudio to play remote audio */}
               <CallAudio stream={remoteStream} />
 
-              {/* INCOMING CALL SCREEN: Displays prominent Accept & Disconnect options */}
-              {call.direction === 'incoming' && (call.status === 'Ringing' || call.status === 'Calling') ? (
+              {/* INCOMING CALL SCREEN: Displays prominent Accept & Disconnect options for direct friend calls */}
+              {call.direction === 'incoming' && (call.status === 'Ringing' || call.status === 'Calling') && !call.isPracticeCall ? (
                 <View style={styles.incomingCallFullContainer}>
                   <View style={styles.incomingCallerCard}>
                     <View style={styles.incomingAvatarWrapper}>

@@ -2143,40 +2143,44 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
   const returnUrl = req.query.returnUrl || req.query.clientOrigin || defaultWebOrigin;
   const isPaymentFailedOrCancelled = linkStatus === 'cancelled' || linkStatus === 'failed';
 
-  if (userId) {
+  if (userId && !isPaymentFailedOrCancelled) {
     try {
       const user = await User.findById(userId);
       if (user) {
-        const plan = await Plan.findOne({ id: planId }).lean();
-        const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+        // Prevent duplicate activation or extending access twice if payment was already verified
+        const alreadyActiveWithSamePayment = paymentId && user.subscriptionProviderPurchaseId === paymentId && user.subscriptionStatus === 'active';
+        if (!alreadyActiveWithSamePayment) {
+          const plan = await Plan.findOne({ id: planId }).lean();
+          const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
+          const now = new Date();
+          const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 
-        user.subscriptionPlan = (planId === 'basic') ? 'basic' : 'pro';
-        user.subscriptionStatus = 'active';
-        user.subscriptionProvider = 'razorpay';
-        user.subscriptionProviderCustomerId = String(user._id);
-        if (paymentId) user.subscriptionProviderPurchaseId = paymentId;
-        user.subscriptionEntitlementId = `bytalk_pro_${planId}`;
-        user.subscriptionStartedAt = now;
-        user.subscriptionExpiresAt = expiresAt;
-        user.subscriptionRenewalStatus = 'not_renewing';
-        await user.save();
+          user.subscriptionPlan = (planId === 'basic') ? 'basic' : 'pro';
+          user.subscriptionStatus = 'active';
+          user.subscriptionProvider = 'razorpay';
+          user.subscriptionProviderCustomerId = String(user._id);
+          if (paymentId) user.subscriptionProviderPurchaseId = paymentId;
+          user.subscriptionEntitlementId = `bytalk_pro_${planId}`;
+          user.subscriptionStartedAt = now;
+          user.subscriptionExpiresAt = expiresAt;
+          user.subscriptionRenewalStatus = 'not_renewing';
+          await user.save();
 
-        const cachedUser = store.users.find((u) => String(u.id) === String(user._id) || String(u._id) === String(user._id));
-        if (cachedUser) {
-          cachedUser.subscriptionPlan = user.subscriptionPlan;
-          cachedUser.subscriptionStatus = user.subscriptionStatus;
-          cachedUser.subscriptionExpiresAt = user.subscriptionExpiresAt;
+          const cachedUser = store.users.find((u) => String(u.id) === String(user._id) || String(u._id) === String(user._id));
+          if (cachedUser) {
+            cachedUser.subscriptionPlan = user.subscriptionPlan;
+            cachedUser.subscriptionStatus = user.subscriptionStatus;
+            cachedUser.subscriptionExpiresAt = user.subscriptionExpiresAt;
+          }
+
+          emitToUserRooms([String(user._id), user.id, user.name], 'subscription:updated', {
+            plan: { id: user.subscriptionPlan, name: duration },
+            status: 'active',
+            expiresAt: expiresAt.toISOString(),
+            subscription: entitlementPayload(user),
+            message: `🎉 Payment confirmed! Your BYTALK subscription (${duration}) is now active.`,
+          });
         }
-
-        emitToUserRooms([String(user._id), user.id, user.name], 'subscription:updated', {
-          plan: { id: user.subscriptionPlan, name: duration },
-          status: 'active',
-          expiresAt: expiresAt.toISOString(),
-          subscription: entitlementPayload(user),
-          message: `🎉 Payment confirmed! Your BYTALK subscription (${duration}) is now active.`,
-        });
       }
     } catch (e) {
       console.warn('[Callback User Update Error]', e.message);
@@ -2314,19 +2318,25 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
 
       // 2. On Real Mobile Devices: launch Android intent or deep link
       if (isRealMobile) {
-        var appDeepLink = 'bytalk://payment-success?status=' + (isSuccess ? 'success' : 'cancelled') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration);
+        var appDeepLink = 'bytalk://subscription?status=' + (isSuccess ? 'success' : isPaymentFailedOrCancelled ? 'cancelled' : 'pending') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration) + '&payment_id=' + encodeURIComponent(paymentId || '');
+        var androidIntent = 'intent://subscription?status=' + (isSuccess ? 'success' : isPaymentFailedOrCancelled ? 'cancelled' : 'pending') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration) + '&payment_id=' + encodeURIComponent(paymentId || '') + '#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
         if (isAndroid) {
-          tryDeepLink('intent://payment-success?status=' + (isSuccess ? 'success' : 'cancelled') + '&planId=' + encodeURIComponent(planId) + '#Intent;scheme=bytalk;package=com.bytalk.languageapp;end');
+          try { window.location.href = appDeepLink; } catch(e) {}
+          tryDeepLink(appDeepLink);
+          setTimeout(function() {
+            try { window.location.href = androidIntent; } catch(e) {}
+          }, 350);
         } else {
+          try { window.location.href = appDeepLink; } catch(e) {}
           tryDeepLink(appDeepLink);
         }
 
-        // If app doesn't take over within 1.5s and webDest exists, navigate to webDest
+        // If app doesn't take over within 1.8s and webDest exists, navigate to webDest
         setTimeout(function() {
           if (webDest) {
             window.location.href = webDest;
           }
-        }, 1500);
+        }, 1800);
         return;
       }
 
@@ -5264,50 +5274,65 @@ io.on('connection', (socket) => {
         if (!practiceRecentPartners.has(candidateId)) practiceRecentPartners.set(candidateId, new Set());
         practiceRecentPartners.get(candidateId).add(userId);
 
+        // Determine caller vs receiver:
+        // If one is PRO and one is Free, designate the PRO user as caller so invitation passes smoothly
+        const isUserPaid = isPaidSubscriber(userDoc);
+        const isCandidatePaid = isPaidSubscriber(matchedCandidate.userDoc);
+        let activeCallerId = userId;
+        let activeReceiverId = candidateId;
+        let callerUserDoc = userDoc;
+        let receiverUserDoc = matchedCandidate.userDoc;
+
+        if (!isUserPaid && isCandidatePaid) {
+          activeCallerId = candidateId;
+          activeReceiverId = userId;
+          callerUserDoc = matchedCandidate.userDoc;
+          receiverUserDoc = userDoc;
+        }
+
         // Store active match
         practiceActiveMatches.set(matchId, {
           matchId,
-          callerId: userId,
-          receiverId: candidateId,
+          callerId: activeCallerId,
+          receiverId: activeReceiverId,
           createdAt: Date.now(),
         });
 
-        // Current user will be caller, candidate will be receiver
-        const partnerForUser = {
-          id: candidateId,
-          name: matchedCandidate.userDoc?.displayName || matchedCandidate.userDoc?.name || 'Co-learner',
-          displayName: matchedCandidate.userDoc?.displayName || matchedCandidate.userDoc?.name || 'Co-learner',
-          profilePhotoUrl: matchedCandidate.userDoc?.profilePhotoUrl || null,
-          country: matchedCandidate.userDoc?.country || 'Global',
-          level: matchedCandidate.userDoc?.level || 'Intermediate',
-          isPro: isPaidSubscriber(matchedCandidate.userDoc),
+        const partnerForCaller = {
+          id: activeReceiverId,
+          name: receiverUserDoc?.displayName || receiverUserDoc?.name || 'Co-learner',
+          displayName: receiverUserDoc?.displayName || receiverUserDoc?.name || 'Co-learner',
+          profilePhotoUrl: receiverUserDoc?.profilePhotoUrl || null,
+          country: receiverUserDoc?.country || 'Global',
+          level: receiverUserDoc?.level || 'Intermediate',
+          isPro: isPaidSubscriber(receiverUserDoc),
         };
 
-        const partnerForCandidate = {
-          id: userId,
-          name: userDoc?.displayName || userDoc?.name || 'Co-learner',
-          displayName: userDoc?.displayName || userDoc?.name || 'Co-learner',
-          profilePhotoUrl: userDoc?.profilePhotoUrl || null,
-          country: userDoc?.country || 'Global',
-          level: userDoc?.level || 'Intermediate',
-          isPro: isPaidSubscriber(userDoc),
+        const partnerForReceiver = {
+          id: activeCallerId,
+          name: callerUserDoc?.displayName || callerUserDoc?.name || 'Co-learner',
+          displayName: callerUserDoc?.displayName || callerUserDoc?.name || 'Co-learner',
+          profilePhotoUrl: callerUserDoc?.profilePhotoUrl || null,
+          country: callerUserDoc?.country || 'Global',
+          level: callerUserDoc?.level || 'Intermediate',
+          isPro: isPaidSubscriber(callerUserDoc),
         };
 
         // Notify both sockets
-        emitToUser(userId, 'practice:matched', {
+        emitToUser(activeCallerId, 'practice:matched', {
           matchId,
           role: 'caller',
-          partner: partnerForUser,
+          partner: partnerForCaller,
         });
 
-        emitToUser(candidateId, 'practice:matched', {
+        emitToUser(activeReceiverId, 'practice:matched', {
           matchId,
           role: 'receiver',
-          partner: partnerForCandidate,
+          partner: partnerForReceiver,
         });
 
         if (typeof acknowledge === 'function') {
-          acknowledge({ ok: true, matched: true, matchId, partner: partnerForUser });
+          acknowledge({ ok: true, matched: true, matchId, partner: userId === activeCallerId ? partnerForCaller : partnerForReceiver });
         }
       } else {
         // NO MATCH YET -> add to queue
@@ -5335,6 +5360,17 @@ io.on('connection', (socket) => {
   socket.on('practice:cancel', ({ } = {}, acknowledge = () => {}) => {
     practiceMatchQueue.delete(userId);
     if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
+
+    // If an active match was pending connection, clean it up and notify partner
+    for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+      if (mEntry.callerId === userId || mEntry.receiverId === userId ||
+          (socket.data.altUserId && (mEntry.callerId === socket.data.altUserId || mEntry.receiverId === socket.data.altUserId))) {
+        practiceActiveMatches.delete(mId);
+        const partnerId = (mEntry.callerId === userId || mEntry.callerId === socket.data.altUserId) ? mEntry.receiverId : mEntry.callerId;
+        emitToUser(partnerId, 'practice:cancelled', { matchId: mId, reason: 'partner_cancelled' });
+      }
+    }
+
     emitToUser(userId, 'practice:cancelled', { status: 'cancelled' });
     if (typeof acknowledge === 'function') acknowledge({ ok: true });
   });
@@ -5366,7 +5402,7 @@ io.on('connection', (socket) => {
       return;
     }
 
-const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
+    const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
     const calleeCallId = canonicalCallUserId(calleeDoc || targetUser, to) || String(to);
     if (!callerCallId || !calleeCallId) {
       acknowledge({ error: 'Calling requires a valid registered account.' });
@@ -5407,8 +5443,18 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
       return;
     }
 
+    const isPracticeMatch = Boolean(
+      isPracticeCall &&
+      matchId &&
+      practiceActiveMatches.has(matchId) &&
+      (practiceActiveMatches.get(matchId).callerId === callerCallId || callerIds.includes(practiceActiveMatches.get(matchId).callerId)) &&
+      (practiceActiveMatches.get(matchId).receiverId === calleeCallId || calleeIds.includes(practiceActiveMatches.get(matchId).receiverId))
+    );
+
     // Requirement: Only users with an active paid subscription can initiate voice and video calls (applies to expired subscriptions)
-    if (!isPaidSubscriber(callerDoc)) {
+    // For verified practice calls, allow active paid subscribers OR learners with daily free trial remaining.
+    const isCallerAllowed = isPracticeMatch ? (isPaidSubscriber(callerDoc) || canUseAudio(callerDoc)) : isPaidSubscriber(callerDoc);
+    if (!isCallerAllowed) {
       acknowledge({
         error: 'An active BYTALK PRO subscription is required to initiate voice and video calls. Please subscribe to continue.',
         code: 'subscription_required',
@@ -5424,14 +5470,6 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
         { user1: { $in: calleeIds }, user2: { $in: callerIds } },
       ],
     });
-
-    const isPracticeMatch = Boolean(
-      isPracticeCall &&
-      matchId &&
-      practiceActiveMatches.has(matchId) &&
-      (practiceActiveMatches.get(matchId).callerId === callerCallId || callerIds.includes(practiceActiveMatches.get(matchId).callerId)) &&
-      (practiceActiveMatches.get(matchId).receiverId === calleeCallId || calleeIds.includes(practiceActiveMatches.get(matchId).receiverId))
-    );
 
     // Requirement: Calls allowed only between accepted friends (or verified practice match)
     if (!isFriendshipAccepted && !isPracticeMatch) {
@@ -5499,6 +5537,8 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
       restricted: restrictedForRecipient,
       restrictionReason: restrictedForRecipient ? 'A BYTALK Plus or Pro subscription is required to accept video calls.' : null,
       caller: sanitizeUser(caller) || { id: userId, name: caller?.name || 'BYTALK User' },
+      isPracticeCall: Boolean(call.isPracticeCall),
+      matchId: call.matchId || null,
     });
 
     console.log(`Call ${call.id} is ringing for ${to}.`);
@@ -5675,6 +5715,17 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
     console.log(`Socket disconnected for user ${userId}.`);
     practiceMatchQueue.delete(userId);
     if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
+
+    // Clean up active practice matches if disconnecting before connection established
+    for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+      if (mEntry.callerId === userId || mEntry.receiverId === userId ||
+          (socket.data.altUserId && (mEntry.callerId === socket.data.altUserId || mEntry.receiverId === socket.data.altUserId))) {
+        practiceActiveMatches.delete(mId);
+        const partnerId = (mEntry.callerId === userId || mEntry.callerId === socket.data.altUserId) ? mEntry.receiverId : mEntry.callerId;
+        emitToUser(partnerId, 'practice:cancelled', { matchId: mId, reason: 'partner_offline' });
+      }
+    }
+
     for (const roomId of socket.data.roomIds) leaveRoom(socket, roomId);
     userKeys.forEach((key) => {
       const currentSockets = userSockets.get(key);
