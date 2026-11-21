@@ -15,6 +15,7 @@ const homepageCardSchema = new mongoose.Schema(
     bgColor: { type: String, default: '#F5F3FF', trim: true },
     starterPrompt: { type: String, default: '', trim: true, maxlength: 500 },
     isPremium: { type: Boolean, default: false },
+    isLocked: { type: Boolean, default: false },
     linkedTopic: { type: String, default: 'talk_anything', trim: true },
     order: { type: Number, default: 0, index: true },
     published: { type: Boolean, default: true, index: true },

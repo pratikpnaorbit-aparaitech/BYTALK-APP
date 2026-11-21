@@ -1059,7 +1059,7 @@ function App() {
 
   const handleStartRandomMatch = async (filters = {}) => {
     if (!hasAudioEntitlement()) {
-      setSubscriptionError('Your first 5 minutes free trial has ended. Please purchase a subscription to continue speaking practice.');
+      setSubscriptionError('Your free trial has ended. Please purchase a BYTALK PRO subscription to continue speaking practice.');
       await openSubscription();
       return;
     }
@@ -1070,6 +1070,27 @@ function App() {
     }
 
     setIsMatchingCall(true);
+
+    // If realtime socket is connected, enter the practice matching queue
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('practice:find_partner', { preferredGender: filters.gender || 'all' }, (ack) => {
+        if (ack?.error) {
+          setIsMatchingCall(false);
+          Alert.alert('Matching Notice', ack.error);
+        }
+      });
+
+      const onMatched = ({ matchId, role, partner }) => {
+        setIsMatchingCall(false);
+        if (role === 'caller' && partner) {
+          startCall(partner, 'audio', { isPracticeCall: true, matchId });
+        }
+      };
+
+      socketRef.current.once('practice:matched', onMatched);
+      return;
+    }
+
     try {
       let chosenPartner = null;
 
@@ -1128,7 +1149,7 @@ function App() {
 
       setTimeout(() => {
         setIsMatchingCall(false);
-        startCall(chosenPartner, 'audio');
+        startCall(chosenPartner, 'audio', { isPracticeCall: true });
       }, 500);
     } catch (err) {
       console.warn('[BYTALK matching error]', err);
@@ -1138,6 +1159,11 @@ function App() {
         'Could not search for online co-learners right now. Please check your connection and try again.'
       );
     }
+  };
+
+  const handleCancelPracticeMatch = () => {
+    socketRef.current?.emit('practice:cancel');
+    setIsMatchingCall(false);
   };
   const [sessionChecking, setSessionChecking] = useState(true);
   const [userId, setUserId] = useState(null);
@@ -2313,8 +2339,8 @@ function App() {
     });
   }
 
-  async function startCall(partner, type) {
-    console.log('[BYTALK call] button pressed', { partnerId: partner?.id, type });
+  async function startCall(partner, type, options = {}) {
+    console.log('[BYTALK call] button pressed', { partnerId: partner?.id, type, isPractice: options.isPracticeCall });
     setFriendRequestSentInCall(false);
     ringtoneManager.unlockAudio();
     if (!activeAuthToken) {
@@ -2335,15 +2361,17 @@ function App() {
       return;
     }
 
-    // Requirement: Allow calls only between accepted friends
-    const isFriend = checkIsFriend(partner);
-    if (!isFriend) {
-      Alert.alert(
-        'Friends Only',
-        'Voice and video calls are allowed only between accepted friends. Please connect as friends first.',
-        [{ text: 'OK' }]
-      );
-      return;
+    // Requirement: Allow calls only between accepted friends (unless verified opt-in practice call)
+    if (!options.isPracticeCall) {
+      const isFriend = checkIsFriend(partner);
+      if (!isFriend) {
+        Alert.alert(
+          'Friends Only',
+          'Voice and video calls are allowed only between accepted friends. Please connect as friends first.',
+          [{ text: 'OK' }]
+        );
+        return;
+      }
     }
 
     if (type === 'video' && !hasVideoEntitlement()) {
@@ -2398,8 +2426,13 @@ function App() {
       startAudioRoute(type, speaker);
       setSpeakerEnabled(speaker);
       createCallPeer(null, stream, iceServersRef.current);
-      console.log('[BYTALK call] sending call:invite', { to: partner.id, type });
-      const result = await emitWithAck('call:invite', { to: partner.id, type });
+      console.log('[BYTALK call] sending call:invite', { to: partner.id, type, isPractice: options.isPracticeCall });
+      const invitePayload = {
+        to: partner.id,
+        type,
+        ...(options.isPracticeCall ? { isPracticeCall: true, matchId: options.matchId } : {}),
+      };
+      const result = await emitWithAck('call:invite', invitePayload);
       console.log('[BYTALK call] invite acknowledged', { callId: result.callId });
       if (!peerRef.current || callRef.current?.peer.id !== partner.id || callRef.current?.status === 'Ended') {
         socketRef.current?.emit('call:end', { callId: result.callId });
@@ -4291,6 +4324,7 @@ function App() {
             <AryaHomeScreen
               user={{ displayName: name, streak }}
               request={request}
+              socket={socket}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
                 setActiveBottomTab('pro');
@@ -4340,8 +4374,10 @@ function App() {
               onAcceptFriendRequest={handleAcceptFriendRequest}
               onDeclineFriendRequest={handleDeclineFriendRequest}
               onCancelFriendRequest={handleCancelFriendRequest}
-              onCancelMatch={() => setIsMatchingCall(false)}
+              onCancelMatch={handleCancelPracticeMatch}
               onRefreshFriends={loadFriends}
+              request={request}
+              socket={socketRef.current}
             />
           )}
 
@@ -7286,6 +7322,7 @@ function App() {
             <AryaHomeScreen
               user={{ displayName: name, streak }}
               request={request}
+              socket={socket}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
                 setActiveBottomTab('pro');

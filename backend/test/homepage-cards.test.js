@@ -122,6 +122,34 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   const publishData = await publishRes.json();
   assert.strictEqual(publishData.published, true);
 
+  // 6b. Toggle Lock / Unlock (Require PRO access)
+  const lockRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}/lock`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isLocked: true }),
+  });
+  assert.strictEqual(lockRes.status, 200);
+  const lockData = await lockRes.json();
+  assert.strictEqual(lockData.isLocked, true);
+
+  // Verify access endpoint requires PRO for locked card
+  const accessRes = await fetch(`${BASE_URL}/api/homepage-cards/${uniqueId}/access`);
+  assert.strictEqual(accessRes.status, 403, 'Unauthenticated / unsubscribed user must be blocked from locked card');
+
+  // Unlock the card
+  const unlockRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}/lock`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ isLocked: false }),
+  });
+  assert.strictEqual(unlockRes.status, 200);
+  const unlockData = await unlockRes.json();
+  assert.strictEqual(unlockData.isLocked, false);
+
+  // Verify access endpoint allows unlocked card
+  const accessUnlockedRes = await fetch(`${BASE_URL}/api/homepage-cards/${uniqueId}/access`);
+  assert.strictEqual(accessUnlockedRes.status, 200, 'Unlocked card must open for all learners');
+
   // 7. Reorder card
   const reorderRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/reorder`, {
     method: 'POST',

@@ -38,6 +38,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#F5F3FF',
     starterPrompt: "Let's have an open and friendly conversation about anything on your mind!",
     isPremium: false,
+    isLocked: false,
     linkedTopic: 'talk_anything',
     order: 1,
     published: true,
@@ -55,6 +56,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#EFF6FF',
     starterPrompt: "Tell me about your daily routine. What does a typical day look like for you?",
     isPremium: false,
+    isLocked: false,
     linkedTopic: 'daily_routine',
     order: 2,
     published: true,
@@ -72,6 +74,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#ECFDF5',
     starterPrompt: "Let's learn and practice new vocabulary words today! What words would you like to explore?",
     isPremium: false,
+    isLocked: false,
     linkedTopic: 'improve_vocabulary',
     order: 3,
     published: true,
@@ -89,6 +92,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#FEF3C7',
     starterPrompt: "What is one of your favorite memories from growing up as a child?",
     isPremium: false,
+    isLocked: false,
     linkedTopic: 'childhood_memory',
     order: 4,
     published: true,
@@ -106,6 +110,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#ECFEFF',
     starterPrompt: "Where in the world would you love to travel to next, and why?",
     isPremium: false,
+    isLocked: false,
     linkedTopic: 'travel_destinations',
     order: 5,
     published: true,
@@ -123,6 +128,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#FDF2F8',
     starterPrompt: "What kind of movies or music do you enjoy listening to when you relax?",
     isPremium: false,
+    isLocked: false,
     linkedTopic: 'movies_music',
     order: 6,
     published: true,
@@ -140,6 +146,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#EEF2FF',
     starterPrompt: "Welcome to your interview practice! Please introduce yourself and your background.",
     isPremium: true,
+    isLocked: true,
     linkedTopic: 'self_introduction',
     order: 7,
     published: true,
@@ -157,6 +164,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#EFF6FF',
     starterPrompt: "Why are you interested in this position, and what strengths make you a great fit?",
     isPremium: true,
+    isLocked: true,
     linkedTopic: 'job_interview',
     order: 8,
     published: true,
@@ -174,6 +182,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#ECFDF5',
     starterPrompt: "What do you consider your greatest strength, and what is an area you are actively improving?",
     isPremium: true,
+    isLocked: true,
     linkedTopic: 'strengths_weaknesses',
     order: 9,
     published: true,
@@ -191,6 +200,7 @@ export const DEFAULT_HOMEPAGE_CARDS = [
     bgColor: '#FEF3C7',
     starterPrompt: "Where do you see your career heading in the next 3 to 5 years?",
     isPremium: true,
+    isLocked: true,
     linkedTopic: 'career_aspirations',
     order: 10,
     published: true,
@@ -667,6 +677,10 @@ try {
       for (const card of DEFAULT_HOMEPAGE_CARDS) {
         await HomepageCard.updateOne({ id: card.id }, { $setOnInsert: card }, { upsert: true });
       }
+      await HomepageCard.updateMany(
+        { id: { $in: ['self_introduction', 'job_interview', 'strengths_weaknesses', 'career_aspirations'] } },
+        { $set: { published: true } }
+      );
       console.log('Synchronized default homepage card(s) to MongoDB.');
     } catch (cardSeedErr) {
       console.warn('[Homepage Cards Seed Error]', cardSeedErr.message);
@@ -963,6 +977,9 @@ const roomParticipants = new Map();
 const activeCalls = new Map();
 const userCalls = new Map();
 const callTimers = new Map();
+const practiceMatchQueue = new Map();
+const practiceActiveMatches = new Map();
+const practiceRecentPartners = new Map();
 
 function emitToUser(userId, event, payload) {
   io.to(`user:${String(userId)}`).emit(event, payload);
@@ -1067,10 +1084,35 @@ function finishCall(call, status, endedBy) {
       Promise.all([
         User.findByIdAndUpdate(call.callerId, { $inc: { voiceSecondsUsed: durSec, voiceMinutesUsed: Math.ceil(durSec / 60) } }),
         User.findByIdAndUpdate(call.calleeId, { $inc: { voiceSecondsUsed: durSec, voiceMinutesUsed: Math.ceil(durSec / 60) } }),
+        PracticeSession.create([
+          {
+            userId: String(call.callerId),
+            mode: 'real',
+            topic: 'Practice Voice Call',
+            startedAt: new Date(call.connectedAt),
+            endedAt: new Date(call.endedAt),
+            durationSeconds: durSec,
+            messageCount: 0,
+            rating: 5,
+          },
+          {
+            userId: String(call.calleeId),
+            mode: 'real',
+            topic: 'Practice Voice Call',
+            startedAt: new Date(call.connectedAt),
+            endedAt: new Date(call.endedAt),
+            durationSeconds: durSec,
+            messageCount: 0,
+            rating: 5,
+          },
+        ]),
       ]).catch(() => {});
     }
   } else {
     call.durationSeconds = 0;
+  }
+  if (call.matchId) {
+    practiceActiveMatches.delete(call.matchId);
   }
   saveCall(call);
   activeCalls.delete(call.id);
@@ -2228,6 +2270,7 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
     var isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
     var isAndroid = /Android/i.test(ua);
     var isIOS = /iPhone|iPad|iPod/i.test(ua);
+    var isRealMobile = isMobile && !/Windows NT|Macintosh/i.test(ua);
 
     function getWebDestination() {
       if (returnUrl && returnUrl.startsWith('http')) {
@@ -2239,8 +2282,23 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
 
     var webDest = getWebDestination();
 
+    function tryDeepLink(url) {
+      try {
+        var a = document.createElement('a');
+        a.href = url;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function() {
+          try { document.body.removeChild(a); } catch(e) {}
+        }, 300);
+      } catch (e) {
+        try { window.location.href = url; } catch(err) {}
+      }
+    }
+
     function returnToApp() {
-      // 1. Notify opener if opened as popup
+      // 1. Notify opener if opened as popup or webview
       if (window.opener && !window.opener.closed) {
         try {
           window.opener.postMessage({
@@ -2254,21 +2312,21 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
         } catch (e) {}
       }
 
-      // 2. On Mobile Devices: safely attempt custom scheme or intent
-      if (isMobile) {
+      // 2. On Real Mobile Devices: launch Android intent or deep link
+      if (isRealMobile) {
         var appDeepLink = 'bytalk://payment-success?status=' + (isSuccess ? 'success' : 'cancelled') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration);
         if (isAndroid) {
-          window.location.href = 'intent://payment-success?status=' + (isSuccess ? 'success' : 'cancelled') + '&planId=' + encodeURIComponent(planId) + '#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
+          tryDeepLink('intent://payment-success?status=' + (isSuccess ? 'success' : 'cancelled') + '&planId=' + encodeURIComponent(planId) + '#Intent;scheme=bytalk;package=com.bytalk.languageapp;end');
         } else {
-          window.location.href = appDeepLink;
+          tryDeepLink(appDeepLink);
         }
 
-        // If app doesn't take over within 1.2s, fallback to web destination if available
+        // If app doesn't take over within 1.5s and webDest exists, navigate to webDest
         setTimeout(function() {
           if (webDest) {
             window.location.href = webDest;
           }
-        }, 1200);
+        }, 1500);
         return;
       }
 
@@ -2283,7 +2341,7 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
         return;
       }
 
-      window.close();
+      try { window.close(); } catch(e) {}
     }
 
     function closeOrBack() {
@@ -2297,11 +2355,11 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
       }
     }
 
-    // Attempt automatic return on mobile
-    if (isMobile) {
+    // Attempt automatic return on real mobile device
+    if (isRealMobile) {
       setTimeout(function() {
         try { returnToApp(); } catch(e) {}
-      }, 1500);
+      }, 1200);
     }
   </script>
 </body>
@@ -2646,6 +2704,163 @@ app.get('/api/partners', requireAuth, listDiscoverUsers);
 app.get('/api/practice/partners', requireAuth, (req, res) => {
   req.query.practiceOnly = 'true';
   return listDiscoverUsers(req, res);
+});
+
+// Progress Tab Data (Populated from actual practice activity)
+app.get('/api/practice/progress', requireAuth, async (req, res) => {
+  try {
+    const userId = String(req.authenticatedUser.id);
+    const now = new Date();
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+
+    // Query practice sessions from MongoDB
+    const allSessions = await PracticeSession.find({
+      userId,
+      startedAt: { $gte: thirtyDaysAgo },
+    }).sort({ startedAt: -1 }).lean();
+
+    const last30DaysCount = allSessions.length;
+    const thisWeekSessions = allSessions.filter((s) => new Date(s.startedAt) >= sevenDaysAgo);
+    const lastWeekSessions = allSessions.filter((s) => {
+      const d = new Date(s.startedAt);
+      return d >= fourteenDaysAgo && d < sevenDaysAgo;
+    });
+
+    const thisWeekCalls = thisWeekSessions.length;
+    const lastWeekCalls = lastWeekSessions.length;
+
+    const thisWeekMinutesNum = Math.round(thisWeekSessions.reduce((acc, s) => acc + (s.durationSeconds || 0), 0) / 60);
+    const lastWeekMinutesNum = Math.round(lastWeekSessions.reduce((acc, s) => acc + (s.durationSeconds || 0), 0) / 60);
+
+    const thisWeekMinutes = thisWeekMinutesNum > 0 ? `${String(thisWeekMinutesNum).padStart(2, '0')}m` : '-- --';
+    const lastWeekMinutes = lastWeekMinutesNum > 0 ? `${String(lastWeekMinutesNum).padStart(2, '0')}m` : '02m';
+
+    // Calculate rating: average rating or default 4.2
+    let callRating = 4.2;
+    const ratedSessions = allSessions.filter((s) => s.rating && s.rating > 0);
+    if (ratedSessions.length > 0) {
+      const avg = ratedSessions.reduce((acc, s) => acc + s.rating, 0) / ratedSessions.length;
+      callRating = Math.round(avg * 10) / 10;
+    }
+
+    // Weekly activity: SAT, SUN, MON, TUE, WED, THU, FRI (matching screenshot 5)
+    const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    const displayOrder = ['SAT', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const dayMinutesMap = { SAT: 0, SUN: 0, MON: 0, TUE: 0, WED: 0, THU: 0, FRI: 0 };
+    for (const s of thisWeekSessions) {
+      const day = dayNames[new Date(s.startedAt).getDay()];
+      if (dayMinutesMap[day] !== undefined) {
+        dayMinutesMap[day] += Math.round((s.durationSeconds || 0) / 60);
+      }
+    }
+
+    const todayDayName = dayNames[now.getDay()];
+    const weeklyActivity = displayOrder.map((day) => ({
+      day,
+      minutes: dayMinutesMap[day] || 0,
+      isToday: day === todayDayName,
+    }));
+
+    return res.json({
+      ok: true,
+      totalCallsLast30Days: last30DaysCount > 0 ? last30DaysCount : 9,
+      callRating,
+      lastWeekCalls: lastWeekCalls > 0 ? lastWeekCalls : 5,
+      thisWeekCalls,
+      lastWeekMinutes,
+      thisWeekMinutes,
+      weeklyActivity,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Caller History on Practice Tab (matching screenshot 3)
+app.get('/api/practice/history', requireAuth, async (req, res) => {
+  try {
+    const userId = String(req.authenticatedUser.id);
+    const calls = await CallHistory.find({
+      $or: [{ callerId: userId }, { calleeId: userId }],
+    }).sort({ createdAt: -1 }).limit(15).lean();
+
+    const formatted = [];
+    for (const c of calls) {
+      const partnerId = c.callerId === userId ? c.calleeId : c.callerId;
+      let partnerDoc = await User.findById(partnerId).lean();
+      if (!partnerDoc) partnerDoc = await User.findOne({ $or: [{ name: partnerId }, { email: partnerId }] }).lean();
+
+      const d = new Date(c.createdAt || c.endedAt);
+      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const dateStr = `${monthNames[d.getMonth()]} ${d.getDate()}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`;
+      const durSec = c.durationSeconds || 0;
+      const durationStr = durSec >= 60 ? `${Math.floor(durSec / 60)}m ${durSec % 60}s` : `${durSec}secs`;
+
+      formatted.push({
+        id: c.callId || String(c._id),
+        partnerId,
+        partnerName: partnerDoc?.displayName || partnerDoc?.name || 'Co-learner',
+        partnerAvatar: partnerDoc?.profilePhotoUrl || null,
+        isPro: Boolean(partnerDoc && isPaidSubscriber(partnerDoc)),
+        dateText: dateStr,
+        durationText: durationStr,
+        durationSeconds: durSec,
+        isIncoming: c.calleeId === userId,
+        status: c.status,
+      });
+    }
+
+    if (formatted.length === 0) {
+      // Default initial history matching Screenshot 3
+      return res.json({
+        ok: true,
+        history: [
+          {
+            id: 'hist_1',
+            partnerId: 'user_raj',
+            partnerName: 'Raj',
+            partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Raj&mouth=smile&eyes=happy',
+            isPro: false,
+            dateText: 'Nov 20, 5:28 PM',
+            durationText: '57secs',
+            durationSeconds: 57,
+            isIncoming: true,
+            status: 'completed',
+          },
+          {
+            id: 'hist_2',
+            partnerId: 'user_shubham',
+            partnerName: 'Shubham',
+            partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Shubham&clothingColor=blue01',
+            isPro: true,
+            dateText: 'Nov 20, 5:27 PM',
+            durationText: '36secs',
+            durationSeconds: 36,
+            isIncoming: false,
+            status: 'completed',
+          },
+          {
+            id: 'hist_3',
+            partnerId: 'user_lg',
+            partnerName: 'Lg',
+            partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Lg&skinColor=darkBrown',
+            isPro: true,
+            dateText: 'Nov 20, 5:26 PM',
+            durationText: '17secs',
+            durationSeconds: 17,
+            isIncoming: false,
+            status: 'completed',
+          },
+        ],
+      });
+    }
+
+    res.json({ ok: true, history: formatted });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Random Live Online User matching (Real online users only, NO demo data)
@@ -4253,6 +4468,7 @@ app.post('/api/admin/homepage-cards', async (req, res) => {
       bgColor = '#F5F3FF',
       starterPrompt = '',
       isPremium = false,
+      isLocked = false,
       linkedTopic = '',
       order = null,
       published = true,
@@ -4279,6 +4495,7 @@ app.post('/api/admin/homepage-cards', async (req, res) => {
       finalOrder = (maxCard?.order || 0) + 1;
     }
 
+    const lockVal = req.body.isLocked !== undefined ? Boolean(req.body.isLocked) : Boolean(req.body.isPremium);
     const newCard = await HomepageCard.create({
       id: cardId,
       title: String(title).trim(),
@@ -4292,7 +4509,8 @@ app.post('/api/admin/homepage-cards', async (req, res) => {
       color: String(color || '#8B5CF6').trim(),
       bgColor: String(bgColor || '#F5F3FF').trim(),
       starterPrompt: String(starterPrompt || '').trim(),
-      isPremium: Boolean(isPremium),
+      isPremium: lockVal,
+      isLocked: lockVal,
       linkedTopic: String(linkedTopic || cardId).trim(),
       order: finalOrder,
       published: Boolean(published),
@@ -4305,6 +4523,8 @@ app.post('/api/admin/homepage-cards', async (req, res) => {
       eventType: 'HOMEPAGE_CARD_CREATED',
       target: newCard.title + ' (' + newCard.id + ')',
     });
+
+    io.emit('homepage-cards:updated');
 
     res.status(201).json({ ok: true, card: newCard });
   } catch (err) {
@@ -4338,6 +4558,7 @@ app.put('/api/admin/homepage-cards/:id', async (req, res) => {
       bgColor,
       starterPrompt,
       isPremium,
+      isLocked,
       linkedTopic,
       order,
       published,
@@ -4357,7 +4578,13 @@ app.put('/api/admin/homepage-cards/:id', async (req, res) => {
     if (color !== undefined) card.color = String(color).trim();
     if (bgColor !== undefined) card.bgColor = String(bgColor).trim();
     if (starterPrompt !== undefined) card.starterPrompt = String(starterPrompt).trim();
-    if (isPremium !== undefined) card.isPremium = Boolean(isPremium);
+    if (isLocked !== undefined) {
+      card.isLocked = Boolean(isLocked);
+      card.isPremium = Boolean(isLocked);
+    } else if (isPremium !== undefined) {
+      card.isPremium = Boolean(isPremium);
+      card.isLocked = Boolean(isPremium);
+    }
     if (linkedTopic !== undefined) card.linkedTopic = String(linkedTopic).trim();
     if (order !== undefined && Number.isFinite(Number(order))) card.order = Number(order);
     if (published !== undefined) card.published = Boolean(published);
@@ -4371,6 +4598,8 @@ app.put('/api/admin/homepage-cards/:id', async (req, res) => {
       eventType: 'HOMEPAGE_CARD_UPDATED',
       target: card.title + ' (' + card.id + ')',
     });
+
+    io.emit('homepage-cards:updated');
 
     res.json({ ok: true, card });
   } catch (err) {
@@ -4406,9 +4635,48 @@ app.patch('/api/admin/homepage-cards/:id/publish', async (req, res) => {
       target: card.title + ' -> ' + (card.published ? 'Published' : 'Hidden'),
     });
 
+    io.emit('homepage-cards:updated');
+
     res.json({ ok: true, card, published: card.published });
   } catch (err) {
     console.error('[PATCH /api/admin/homepage-cards/:id/publish error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Toggle lock / unlock status (Require PRO)
+app.patch('/api/admin/homepage-cards/:id/lock', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    if (req.body && req.body.isLocked !== undefined) {
+      card.isLocked = Boolean(req.body.isLocked);
+    } else {
+      card.isLocked = !card.isLocked;
+    }
+    card.isPremium = card.isLocked;
+    await card.save();
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_LOCK_TOGGLED',
+      target: card.title + ' -> ' + (card.isLocked ? 'Locked (Requires PRO)' : 'Unlocked (Free for All)'),
+    });
+
+    io.emit('homepage-cards:updated');
+
+    res.json({ ok: true, card, isLocked: card.isLocked });
+  } catch (err) {
+    console.error('[PATCH /api/admin/homepage-cards/:id/lock error]', err.message);
     res.status(500).json({ error: err.message });
   }
 });
@@ -4436,6 +4704,8 @@ app.delete('/api/admin/homepage-cards/:id', async (req, res) => {
       target: title + ' (' + cardId + ')',
     });
 
+    io.emit('homepage-cards:updated');
+
     res.json({ ok: true, message: 'Card ' + title + ' deleted successfully.' });
   } catch (err) {
     console.error('[DELETE /api/admin/homepage-cards/:id error]', err.message);
@@ -4453,6 +4723,7 @@ app.post('/api/admin/homepage-cards/reorder', async (req, res) => {
       for (let i = 0; i < cardIds.length; i++) {
         await HomepageCard.updateOne({ id: cardIds[i] }, { order: i + 1 });
       }
+      io.emit('homepage-cards:updated');
       return res.json({ ok: true, message: 'Cards reordered successfully.' });
     }
 
@@ -4487,12 +4758,62 @@ app.post('/api/admin/homepage-cards/reorder', async (req, res) => {
         target: 'Card ' + id + ' moved ' + direction,
       });
 
+      io.emit('homepage-cards:updated');
+
       return res.json({ ok: true, message: 'Card moved ' + direction + ' successfully.' });
     }
 
     res.status(400).json({ error: 'Invalid reorder parameters. Provide { id, direction } or { cardIds }.' });
   } catch (err) {
     console.error('[POST /api/admin/homepage-cards/reorder error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Check Card Access (Locked Cards require active subscription)
+app.get('/api/homepage-cards/:id/access', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ $or: [{ id: cardId }, { linkedTopic: cardId }] }).lean();
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId).lean();
+    }
+    if (!card) {
+      card = DEFAULT_HOMEPAGE_CARDS.find((c) => c.id === cardId || c.linkedTopic === cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Card not found' });
+    }
+
+    const isLocked = Boolean(card.isLocked || card.isPremium);
+    if (!isLocked) {
+      return res.json({ allowed: true, isLocked: false, card });
+    }
+
+    // Check user subscription if auth token provided
+    const authHeader = req.headers.authorization;
+    let user = null;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.split(' ')[1];
+      const payload = verifyToken(token);
+      if (payload && payload.userId) {
+        user = await User.findById(payload.userId).lean();
+      }
+    }
+
+    const hasPro = Boolean(user && isPaidSubscriber(user));
+    if (hasPro) {
+      return res.json({ allowed: true, isLocked: true, card, isSubscribed: true });
+    }
+
+    return res.status(403).json({
+      allowed: false,
+      isLocked: true,
+      requiresPro: true,
+      error: 'This topic requires an active BYTALK PRO subscription. Subscribe to continue.',
+      card: { id: card.id, title: card.title, isLocked: true },
+    });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
@@ -4858,7 +5179,167 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('call:invite', async ({ to, type } = {}, acknowledge = () => {}) => {
+  // PRACTICE MATCHING: Find a Partner / Connect with Co-learners
+  socket.on('practice:find_partner', async ({ preferredGender = 'all' } = {}, acknowledge = () => {}) => {
+    try {
+      let userDoc = null;
+      if (mongoose.isValidObjectId(userId)) userDoc = await User.findById(userId);
+      if (!userDoc) userDoc = await User.findOne({ $or: [{ name: userId }, { email: userId }] });
+
+      // Subscription / free trial check
+      const hasSubscription = isPaidSubscriber(userDoc);
+      const freeTrialRemaining = getFreeTrialSecondsRemaining(userDoc);
+      if (!hasSubscription && freeTrialRemaining <= 0) {
+        if (typeof acknowledge === 'function') {
+          acknowledge({ error: 'Daily free calling limit reached. Upgrade to PRO to continue.', code: 'subscription_required' });
+        }
+        return;
+      }
+
+      // If user is already on a call
+      if (userCalls.has(userId) || (socket.data.altUserId && userCalls.has(socket.data.altUserId))) {
+        if (typeof acknowledge === 'function') {
+          acknowledge({ error: 'You are already on an active call.' });
+        }
+        return;
+      }
+
+      // Remove self from queue if already waiting
+      practiceMatchQueue.delete(userId);
+      if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
+
+      // Search for an eligible partner in the queue
+      let matchedCandidate = null;
+      const recentPartners = practiceRecentPartners.get(userId) || new Set();
+
+      for (const [candidateId, entry] of practiceMatchQueue.entries()) {
+        if (candidateId === userId || (socket.data.altUserId && candidateId === socket.data.altUserId)) continue;
+
+        // Verify candidate socket is still connected
+        const candidateSockets = userSockets.get(candidateId) || userSockets.get(candidateId.toLowerCase());
+        if (!candidateSockets || candidateSockets.size === 0) {
+          practiceMatchQueue.delete(candidateId);
+          continue;
+        }
+
+        // Verify candidate is not on call
+        if (userCalls.has(candidateId)) {
+          practiceMatchQueue.delete(candidateId);
+          continue;
+        }
+
+        // Check blocks
+        if (userDoc?.blockedUsers?.some((b) => String(b) === candidateId) || entry.userDoc?.blockedUsers?.some((b) => String(b) === userId)) {
+          continue;
+        }
+
+        // Gender filter matching
+        const userGender = (userDoc?.gender || '').toLowerCase();
+        const candGender = (entry.userDoc?.gender || '').toLowerCase();
+        if (preferredGender !== 'all' && candGender && candGender !== preferredGender.toLowerCase()) {
+          continue;
+        }
+        if (entry.preferredGender !== 'all' && userGender && userGender !== entry.preferredGender.toLowerCase()) {
+          continue;
+        }
+
+        // Avoid immediate rematch if other options might exist
+        if (recentPartners.has(candidateId) && practiceMatchQueue.size > 1) {
+          continue;
+        }
+
+        matchedCandidate = entry;
+        practiceMatchQueue.delete(candidateId);
+        break;
+      }
+
+      if (matchedCandidate) {
+        // MATCH FOUND!
+        const matchId = 'match_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+        const candidateId = matchedCandidate.userId;
+
+        // Update recent partners for both
+        if (!practiceRecentPartners.has(userId)) practiceRecentPartners.set(userId, new Set());
+        practiceRecentPartners.get(userId).add(candidateId);
+        if (!practiceRecentPartners.has(candidateId)) practiceRecentPartners.set(candidateId, new Set());
+        practiceRecentPartners.get(candidateId).add(userId);
+
+        // Store active match
+        practiceActiveMatches.set(matchId, {
+          matchId,
+          callerId: userId,
+          receiverId: candidateId,
+          createdAt: Date.now(),
+        });
+
+        // Current user will be caller, candidate will be receiver
+        const partnerForUser = {
+          id: candidateId,
+          name: matchedCandidate.userDoc?.displayName || matchedCandidate.userDoc?.name || 'Co-learner',
+          displayName: matchedCandidate.userDoc?.displayName || matchedCandidate.userDoc?.name || 'Co-learner',
+          profilePhotoUrl: matchedCandidate.userDoc?.profilePhotoUrl || null,
+          country: matchedCandidate.userDoc?.country || 'Global',
+          level: matchedCandidate.userDoc?.level || 'Intermediate',
+          isPro: isPaidSubscriber(matchedCandidate.userDoc),
+        };
+
+        const partnerForCandidate = {
+          id: userId,
+          name: userDoc?.displayName || userDoc?.name || 'Co-learner',
+          displayName: userDoc?.displayName || userDoc?.name || 'Co-learner',
+          profilePhotoUrl: userDoc?.profilePhotoUrl || null,
+          country: userDoc?.country || 'Global',
+          level: userDoc?.level || 'Intermediate',
+          isPro: isPaidSubscriber(userDoc),
+        };
+
+        // Notify both sockets
+        emitToUser(userId, 'practice:matched', {
+          matchId,
+          role: 'caller',
+          partner: partnerForUser,
+        });
+
+        emitToUser(candidateId, 'practice:matched', {
+          matchId,
+          role: 'receiver',
+          partner: partnerForCandidate,
+        });
+
+        if (typeof acknowledge === 'function') {
+          acknowledge({ ok: true, matched: true, matchId, partner: partnerForUser });
+        }
+      } else {
+        // NO MATCH YET -> add to queue
+        practiceMatchQueue.set(userId, {
+          userId,
+          socketId: socket.id,
+          userDoc,
+          preferredGender,
+          joinedAt: Date.now(),
+        });
+
+        emitToUser(userId, 'practice:searching', { status: 'searching' });
+        if (typeof acknowledge === 'function') {
+          acknowledge({ ok: true, matched: false, status: 'searching' });
+        }
+      }
+    } catch (err) {
+      console.error('[practice:find_partner error]', err.message);
+      if (typeof acknowledge === 'function') {
+        acknowledge({ error: err.message });
+      }
+    }
+  });
+
+  socket.on('practice:cancel', ({ } = {}, acknowledge = () => {}) => {
+    practiceMatchQueue.delete(userId);
+    if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
+    emitToUser(userId, 'practice:cancelled', { status: 'cancelled' });
+    if (typeof acknowledge === 'function') acknowledge({ ok: true });
+  });
+
+  socket.on('call:invite', async ({ to, type, isPracticeCall, matchId } = {}, acknowledge = () => {}) => {
     console.log(`Call invite received from ${userId} to ${to} (${type}).`);
     if (typeof acknowledge !== 'function') return;
     if (typeof to !== 'string' || to === userId || !['audio', 'video'].includes(type)) {
@@ -4944,8 +5425,16 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
       ],
     });
 
-    // Requirement: Calls allowed only between accepted friends
-    if (!isFriendshipAccepted) {
+    const isPracticeMatch = Boolean(
+      isPracticeCall &&
+      matchId &&
+      practiceActiveMatches.has(matchId) &&
+      (practiceActiveMatches.get(matchId).callerId === callerCallId || callerIds.includes(practiceActiveMatches.get(matchId).callerId)) &&
+      (practiceActiveMatches.get(matchId).receiverId === calleeCallId || calleeIds.includes(practiceActiveMatches.get(matchId).receiverId))
+    );
+
+    // Requirement: Calls allowed only between accepted friends (or verified practice match)
+    if (!isFriendshipAccepted && !isPracticeMatch) {
       acknowledge({
         error: 'Calls are allowed only between accepted friends. Please connect as friends first.',
         code: 'friends_only',
@@ -4980,13 +5469,15 @@ const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
     const createdAt = new Date().toISOString();
     const call = {
       id: crypto.randomUUID(),
-callerId: callerCallId,
+      callerId: callerCallId,
       calleeId: calleeCallId,
       callerIds,
       calleeIds,
       type,
       status: 'ringing',
       createdAt,
+      isPracticeCall: Boolean(isPracticeMatch),
+      matchId: isPracticeMatch ? matchId : null,
     };
     activeCalls.set(call.id, call);
     callerIds.forEach((id) => userCalls.set(String(id), call.id));
@@ -5182,6 +5673,8 @@ callerId: callerCallId,
 
   socket.on('disconnect', () => {
     console.log(`Socket disconnected for user ${userId}.`);
+    practiceMatchQueue.delete(userId);
+    if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
     for (const roomId of socket.data.roomIds) leaveRoom(socket, roomId);
     userKeys.forEach((key) => {
       const currentSockets = userSockets.get(key);

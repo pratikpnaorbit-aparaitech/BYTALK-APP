@@ -30,6 +30,8 @@ import {
   Layers,
   SlidersHorizontal,
   AlertTriangle,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import './style.css';
 
@@ -468,6 +470,7 @@ function App() {
       bgColor: '#F5F3FF',
       starterPrompt: "Let's have a friendly practice conversation!",
       isPremium: false,
+      isLocked: false,
       linkedTopic: '',
       order: maxOrder + 1,
       published: true,
@@ -490,7 +493,8 @@ function App() {
       color: c.color || '#8B5CF6',
       bgColor: c.bgColor || '#F5F3FF',
       starterPrompt: c.starterPrompt || '',
-      isPremium: Boolean(c.isPremium),
+      isPremium: Boolean(c.isLocked ?? c.isPremium),
+      isLocked: Boolean(c.isLocked ?? c.isPremium),
       linkedTopic: c.linkedTopic || c.id,
       order: c.order ?? 1,
       published: c.published !== false,
@@ -505,6 +509,7 @@ function App() {
     }
     setCardSubmitting(true);
     try {
+      const lockVal = Boolean(cardForm.isLocked ?? cardForm.isPremium);
       const payload = {
         title: cardForm.title.trim(),
         subtitle: cardForm.subtitle.trim(),
@@ -517,7 +522,8 @@ function App() {
         color: cardForm.color,
         bgColor: cardForm.bgColor,
         starterPrompt: cardForm.starterPrompt.trim(),
-        isPremium: Boolean(cardForm.isPremium),
+        isPremium: lockVal,
+        isLocked: lockVal,
         linkedTopic: cardForm.linkedTopic.trim() || cardForm.id,
         order: Number(cardForm.order) || 1,
         published: Boolean(cardForm.published),
@@ -551,6 +557,25 @@ function App() {
       alert('Network error while saving card.');
     } finally {
       setCardSubmitting(false);
+    }
+  }
+
+  async function toggleCardLocked(card) {
+    try {
+      const willLock = !(card.isLocked ?? card.isPremium);
+      const res = await fetch(`${API}/api/admin/homepage-cards/${card.id}/lock`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isLocked: willLock }),
+      });
+      if (res.ok) {
+        showToast(willLock ? `Card "${card.title}" locked (requires PRO).` : `Card "${card.title}" unlocked for all learners!`);
+        load();
+      } else {
+        alert('Failed to toggle card lock status.');
+      }
+    } catch {
+      alert('Network error toggling card lock status.');
     }
   }
 
@@ -983,17 +1008,30 @@ function App() {
                           </div>
                         </td>
 
-                        {/* Access */}
+                        {/* Access / Lock Toggle */}
                         <td>
-                          {c.isPremium ? (
-                            <span className="badge-pro" style={{ fontSize: '11px', padding: '2px 8px' }}>
-                              <Crown size={12} /> PRO
-                            </span>
-                          ) : (
-                            <span className="badge-free" style={{ fontSize: '11px', padding: '2px 8px' }}>
-                              Free
-                            </span>
-                          )}
+                          <button
+                            onClick={() => toggleCardLocked(c)}
+                            style={{
+                              background: 'transparent',
+                              border: 0,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              padding: 0,
+                            }}
+                            title="Click to toggle Lock (Require PRO) / Unlock (Free for All)"
+                          >
+                            {c.isLocked || c.isPremium ? (
+                              <span className="badge-pro" style={{ fontSize: '11px', padding: '3px 8px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <Lock size={12} /> Locked (PRO)
+                              </span>
+                            ) : (
+                              <span className="badge-free" style={{ fontSize: '11px', padding: '3px 8px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <Unlock size={12} /> Unlocked
+                              </span>
+                            )}
+                          </button>
                         </td>
 
                         {/* Visibility Toggle */}
@@ -1746,11 +1784,11 @@ function App() {
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0 }}>
                       <input
                         type="checkbox"
-                        checked={cardForm.isPremium}
-                        onChange={(e) => setCardForm({ ...cardForm, isPremium: e.target.checked })}
+                        checked={Boolean(cardForm.isLocked ?? cardForm.isPremium)}
+                        onChange={(e) => setCardForm({ ...cardForm, isLocked: e.target.checked, isPremium: e.target.checked })}
                         style={{ width: '18px', height: '18px' }}
                       />
-                      <span>👑 PRO Required (Subscribers Only)</span>
+                      <span>🔒 Lock Card (Requires PRO to Open)</span>
                     </label>
 
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0 }}>

@@ -10,6 +10,8 @@ import {
   Dimensions,
   Platform,
   Modal,
+  AppState,
+  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -388,6 +390,7 @@ export default function AryaHomeScreen({
   isPro = false,
   freeCreditsRemaining = 5,
   request,
+  socket,
 }) {
   const [activeCategory, setActiveCategory] = useState('General'); // 'General' | 'Interview'
   const [selectedTopic, setSelectedTopic] = useState(null);
@@ -410,6 +413,28 @@ export default function AryaHomeScreen({
   useEffect(() => {
     fetchCards();
   }, [request]);
+
+  // Real-time synchronization with Admin dashboard & App foreground
+  useEffect(() => {
+    if (socket) {
+      const handleUpdate = () => {
+        fetchCards();
+      };
+      socket.on('homepage-cards:updated', handleUpdate);
+      return () => {
+        socket.off('homepage-cards:updated', handleUpdate);
+      };
+    }
+  }, [socket]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        fetchCards();
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -442,7 +467,7 @@ export default function AryaHomeScreen({
       const filtered = dynamicCards.filter((c) => {
         if (c.published === false) return false;
         if (activeCategory === 'General') {
-          return !c.category || c.category.toLowerCase() === 'general' || c.category.toLowerCase() === 'vocabulary';
+          return !c.category || c.category.toLowerCase() !== 'interview';
         } else {
           return c.category && c.category.toLowerCase() === 'interview';
         }
@@ -453,6 +478,23 @@ export default function AryaHomeScreen({
     }
     return activeCategory === 'General' ? GENERAL_TOPICS : INTERVIEW_TOPICS;
   }, [dynamicCards, activeCategory]);
+
+  const handlePressCard = (topic) => {
+    const isLocked = Boolean(topic.isLocked || topic.isPremium);
+    if (isLocked && !isPro) {
+      Alert.alert(
+        '👑 PRO Topic Locked',
+        `"${topic.title}" is reserved for BYTALK PRO members. Subscribe to unlock unlimited access to all topics, AI speaking practice, and direct calling!`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Get PRO', onPress: () => onPressGetPro && onPressGetPro() },
+        ]
+      );
+      return;
+    }
+    setSelectedTopic(topic);
+  };
+
   const selectPracticeMode = (mode) => {
     if (!selectedTopic) return;
     const topic = selectedTopic;
@@ -519,16 +561,16 @@ export default function AryaHomeScreen({
           {topics.map((topic) => (
             <TouchableOpacity
               key={topic.id}
-              onPress={() => setSelectedTopic(topic)}
+              onPress={() => handlePressCard(topic)}
               style={styles.cardItem}
               activeOpacity={0.85}
               accessibilityRole="button"
               accessibilityLabel={`Practice ${topic.title}`}
             >
-              {/* Crown Badge floating on top center border */}
-              {Boolean(topic.isPremium || activeCategory === 'Interview') && (
-                <View style={styles.crownBadgeFloating}>
-                  <Text style={styles.crownBadgeEmoji}>👑</Text>
+              {/* Crown / Lock Badge floating on top center border */}
+              {Boolean(topic.isLocked || topic.isPremium || activeCategory === 'Interview') && (
+                <View style={[styles.crownBadgeFloating, topic.isLocked && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
+                  <Text style={styles.crownBadgeEmoji}>{topic.isLocked ? '🔒' : '👑'}</Text>
                 </View>
               )}
 
