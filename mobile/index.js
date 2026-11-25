@@ -8,12 +8,12 @@ if (typeof global !== 'undefined' && global.ErrorUtils) {
   const originalHandler = global.ErrorUtils.getGlobalHandler();
   global.ErrorUtils.setGlobalHandler((error, isFatal) => {
     console.error('[BYTALK GlobalError]', isFatal ? 'FATAL' : 'NON-FATAL', error?.message || error, error?.stack);
-    if (!isFatal) {
-      return;
+    // In release builds, avoid triggering the native exception reporter so the user stays in the app
+    if (__DEV__ && originalHandler) {
+      try {
+        originalHandler(error, isFatal);
+      } catch {}
     }
-    try {
-      if (originalHandler) originalHandler(error, false);
-    } catch {}
   });
 }
 

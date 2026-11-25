@@ -1074,11 +1074,44 @@ function App() {
 
     setIsMatchingCall(true);
 
+    // 35s search timeout: if no partner found, allow retry or cancel
+    if (matchingTimeoutRef.current) {
+      clearTimeout(matchingTimeoutRef.current);
+    }
+    matchingTimeoutRef.current = setTimeout(() => {
+      matchingTimeoutRef.current = null;
+      setIsMatchingCall(false);
+      if (socketRef.current?.connected) {
+        socketRef.current.emit('practice:cancel', () => {});
+      }
+      const title = 'Finding a Partner';
+      const msg = 'No co-learners are currently searching. Would you like to retry search or browse active learners in Discover?';
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        if (window.confirm(`${title}\n\n${msg}\n\nClick OK to retry search, or Cancel.`)) {
+          handleStartRandomMatch(filters);
+        }
+      } else {
+        Alert.alert(
+          title,
+          msg,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Retry Search', onPress: () => handleStartRandomMatch(filters) },
+            { text: 'Browse Discover', onPress: () => { setActiveBottomTab('discover'); setScreen('discover'); } },
+          ]
+        );
+      }
+    }, 35000);
+
     // If realtime socket is connected, enter the practice matching queue
     if (socketRef.current?.connected) {
       ringtoneManager.stopRinging();
       socketRef.current.emit('practice:find_partner', { preferredGender: filters.gender || 'all' }, (ack) => {
         if (ack?.error) {
+          if (matchingTimeoutRef.current) {
+            clearTimeout(matchingTimeoutRef.current);
+            matchingTimeoutRef.current = null;
+          }
           setIsMatchingCall(false);
           Alert.alert('Matching Notice', ack.error);
         }
@@ -1157,6 +1190,10 @@ function App() {
   };
 
   const handleCancelPracticeMatch = () => {
+    if (matchingTimeoutRef.current) {
+      clearTimeout(matchingTimeoutRef.current);
+      matchingTimeoutRef.current = null;
+    }
     socketRef.current?.emit('practice:cancel');
     practiceMatchRef.current = null;
     setIsMatchingCall(false);
@@ -1283,6 +1320,8 @@ function App() {
   const seenMessageIdsRef = useRef(new Set());
   const speechRecognitionRef = useRef(null);
   const practiceMatchRef = useRef(null);
+  const matchingTimeoutRef = useRef(null);
+  const practiceAutoAcceptTimerRef = useRef(null);
   selectedRef.current = selected;
   userIdRef.current = userId;
   screenRef.current = screen;
@@ -2371,6 +2410,10 @@ function App() {
   function finishCallLocally(status, notice = '', details = {}) {
     stopSpeech();
     ringtoneManager.stopRinging();
+    if (practiceAutoAcceptTimerRef.current) {
+      clearTimeout(practiceAutoAcceptTimerRef.current);
+      practiceAutoAcceptTimerRef.current = null;
+    }
     setPendingCallFriendRemoval(null);
     const currentCall = callRef.current;
     if (!currentCall || callCompletion) return;
@@ -2388,6 +2431,22 @@ function App() {
     updateCall(null);
     callRef.current = null;
     setFriendRequestSentInCall(false);
+
+    // If call was never established (declined, missed, or disconnected before connection),
+    // cleanly return to call-tab rather than prompting for a 5-star review of an unstarted call
+    if (!currentCall.connectedAt && durationSeconds === 0) {
+      setActiveBottomTab('call');
+      setScreen('call-tab');
+      if (notice && !notice.toLowerCase().includes('completed')) {
+        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+          window.alert(`Call Notice\n\n${notice}`);
+        } else {
+          Alert.alert('Call Notice', notice);
+        }
+      }
+      return;
+    }
+
     setCallCompletion({ ...currentCall, status, endedAt, durationSeconds });
     setFeedbackRating(5);
     setFeedbackTags([]);
@@ -2581,17 +2640,13 @@ function App() {
       const ringingCall = {
         ...(callRef.current || initialCall),
         id: result.callId,
-        status: options.isPracticeCall ? 'Connecting' : 'Ringing',
+        status: 'Ringing',
         isPracticeCall: Boolean(options.isPracticeCall),
         matchId: options.matchId || null,
       };
       callRef.current = ringingCall;
       updateCall(ringingCall);
-      if (options.isPracticeCall) {
-        ringtoneManager.stopRinging();
-      } else {
-        ringtoneManager.startRinging({ direction: 'outgoing' });
-      }
+      ringtoneManager.startRinging({ direction: 'outgoing' });
       const queuedCandidates = pendingOutgoingIceRef.current.splice(0);
       for (const candidate of queuedCandidates) {
         socketRef.current?.emit('call:signal', {
@@ -2627,6 +2682,10 @@ function App() {
   async function acceptCall(opts = {}) {
     stopSpeech();
     ringtoneManager.stopRinging();
+    if (practiceAutoAcceptTimerRef.current) {
+      clearTimeout(practiceAutoAcceptTimerRef.current);
+      practiceAutoAcceptTimerRef.current = null;
+    }
     const callId = opts.incomingCallId || callRef.current?.id;
     const callType = opts.incomingType || callRef.current?.type || 'audio';
     const incoming = callRef.current;
@@ -2658,6 +2717,10 @@ function App() {
 
   async function rejectCall() {
     ringtoneManager.stopRinging();
+    if (practiceAutoAcceptTimerRef.current) {
+      clearTimeout(practiceAutoAcceptTimerRef.current);
+      practiceAutoAcceptTimerRef.current = null;
+    }
     const incoming = callRef.current;
     if (!incoming?.id) {
       finishCallLocally('Ended', 'Call disconnected');
@@ -2892,44 +2955,49 @@ function App() {
         setFriendRequestSentInCall(false);
         setPendingCallFriendRemoval(null);
         ringtoneManager.stopRinging();
+        if (practiceAutoAcceptTimerRef.current) {
+          clearTimeout(practiceAutoAcceptTimerRef.current);
+          practiceAutoAcceptTimerRef.current = null;
+        }
         if (callRef.current?.id === incoming.callId && callRef.current?.status === 'Connected') return;
         const peer = partnersRef.current.find((partner) => String(partner.id) === String(incoming.caller?.id)) || incoming.caller;
         setSelected(peer);
 
         const isPractice = Boolean(incoming.isPracticeCall || practiceMatchRef.current === incoming.matchId);
+        const incomingCallState = {
+          id: incoming.callId,
+          peer,
+          type: incoming.type || 'audio',
+          direction: 'incoming',
+          status: 'Ringing',
+          isPracticeCall: isPractice,
+          matchId: incoming.matchId,
+          restricted: Boolean(incoming.restricted),
+        };
+        callRef.current = incomingCallState;
+        updateCall(incomingCallState);
+        setCallNotice(incoming.restrictionReason || '');
+        setScreen('call');
+        ringtoneManager.startRinging({ direction: 'incoming' });
+        notifyIncomingCall(incoming);
+
         if (isPractice) {
-          // Practice Call: Keep ringtone OFF, status is 'Connecting', and auto-accept directly
-          const connectingCall = {
-            id: incoming.callId,
-            peer,
-            type: incoming.type || 'audio',
-            direction: 'incoming',
-            status: 'Connecting',
-            isPracticeCall: true,
-            matchId: incoming.matchId,
-          };
-          callRef.current = connectingCall;
-          updateCall(connectingCall);
-          setScreen('call');
-          acceptCall({ incomingCallId: incoming.callId, incomingType: incoming.type || 'audio' });
-        } else {
-          updateCall({
-            id: incoming.callId,
-            peer,
-            type: incoming.type,
-            direction: 'incoming',
-            status: 'Ringing',
-            restricted: Boolean(incoming.restricted),
-          });
-          setCallNotice(incoming.restrictionReason || '');
-          setScreen('call');
-          ringtoneManager.startRinging({ direction: 'incoming' });
-          notifyIncomingCall(incoming);
+          practiceAutoAcceptTimerRef.current = setTimeout(() => {
+            practiceAutoAcceptTimerRef.current = null;
+            if (callRef.current?.id === incoming.callId && callRef.current?.status === 'Ringing') {
+              console.log('[BYTALK practice] auto-accepting practice call');
+              acceptCall({ incomingCallId: incoming.callId, incomingType: incoming.type || 'audio' });
+            }
+          }, 8000);
         }
       });
       socket.on('call:accepted', ({ callId }) => {
         console.log('[BYTALK call] call accepted', { callId, userId });
         ringtoneManager.stopRinging();
+        if (practiceAutoAcceptTimerRef.current) {
+          clearTimeout(practiceAutoAcceptTimerRef.current);
+          practiceAutoAcceptTimerRef.current = null;
+        }
         if (peerRef.current) peerRef.current.callId = callId;
         if (pendingIceByCallRef.current[callId]) {
           const earlyCandidates = pendingIceByCallRef.current[callId].splice(0);
@@ -2988,6 +3056,10 @@ function App() {
       });
       socket.on('practice:matched', ({ matchId, role, partner }) => {
         console.log('[BYTALK socket] practice:matched received', { matchId, role, partner });
+        if (matchingTimeoutRef.current) {
+          clearTimeout(matchingTimeoutRef.current);
+          matchingTimeoutRef.current = null;
+        }
         setIsMatchingCall(false);
         ringtoneManager.stopRinging();
         practiceMatchRef.current = matchId;
@@ -3001,17 +3073,26 @@ function App() {
             peer: partner,
             type: 'audio',
             direction: 'incoming',
-            status: 'Connecting',
+            status: 'Ringing',
             isPracticeCall: true,
             matchId,
           };
           callRef.current = initialConnecting;
           updateCall(initialConnecting);
           setScreen('call');
+          ringtoneManager.startRinging({ direction: 'incoming' });
         }
       });
       socket.on('practice:cancelled', (payload) => {
         console.log('[BYTALK socket] practice:cancelled received', payload);
+        if (matchingTimeoutRef.current) {
+          clearTimeout(matchingTimeoutRef.current);
+          matchingTimeoutRef.current = null;
+        }
+        if (practiceAutoAcceptTimerRef.current) {
+          clearTimeout(practiceAutoAcceptTimerRef.current);
+          practiceAutoAcceptTimerRef.current = null;
+        }
         setIsMatchingCall(false);
         ringtoneManager.stopRinging();
         practiceMatchRef.current = null;
@@ -4609,7 +4690,8 @@ function App() {
               onAcceptFriendRequest={handleAcceptFriendRequest}
               onDeclineFriendRequest={handleDeclineFriendRequest}
               onCancelFriendRequest={handleCancelFriendRequest}
-              onCancelMatch={() => setIsMatchingCall(false)}
+              onRemoveFriend={handleRemoveFriend}
+              onCancelMatch={handleCancelPracticeMatch}
               onRefreshFriends={loadFriends}
               request={request}
               socket={socketRef.current}
@@ -6379,8 +6461,8 @@ function App() {
               {/* Hidden CallAudio to play remote audio */}
               <CallAudio stream={remoteStream} />
 
-              {/* INCOMING CALL SCREEN: Displays prominent Accept & Disconnect options for direct friend calls */}
-              {call.direction === 'incoming' && (call.status === 'Ringing' || call.status === 'Calling') && !call.isPracticeCall ? (
+              {/* INCOMING CALL SCREEN: Displays prominent Accept & Disconnect options for all calls */}
+              {call.direction === 'incoming' && (call.status === 'Ringing' || call.status === 'Calling') ? (
                 <View style={styles.incomingCallFullContainer}>
                   <View style={styles.incomingCallerCard}>
                     <View style={styles.incomingAvatarWrapper}>
@@ -6395,11 +6477,18 @@ function App() {
                       {call.peer?.name || 'Co-learner'}
                     </Text>
                     <Text style={styles.incomingCallSubtitle}>
-                      Incoming {call.type === 'video' ? 'Video' : 'Audio'} Call...
+                      {call.isPracticeCall ? 'Practice Match Found!' : `Incoming ${call.type === 'video' ? 'Video' : 'Audio'} Call...`}
                     </Text>
                     <Text style={styles.incomingMetaText}>
                       {call.peer?.country || 'Global'} • {call.peer?.level || 'Intermediate'}
                     </Text>
+                    {call.isPracticeCall && (
+                      <View style={{ marginTop: 12, paddingHorizontal: 14, paddingVertical: 5, borderRadius: 14, backgroundColor: '#EEF2FF', borderWidth: 1, borderColor: '#C7D2FE' }}>
+                        <Text style={{ fontSize: 11, color: '#4F46E5', fontWeight: '700' }}>
+                          Connecting automatically in 8s or tap Accept
+                        </Text>
+                      </View>
+                    )}
                   </View>
 
                   {/* Prominent Action Buttons: Disconnect & Accept */}
@@ -6658,6 +6747,11 @@ function App() {
 
                 {/* Center: Live Timer + Action Buttons (00 : 52, Green Speaker, Red End Call) */}
                 <View style={styles.refCenterCol}>
+                  {call.status !== 'Connected' && (
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#6366F1', marginBottom: 2 }}>
+                      {call.status === 'Ringing' ? '🔔 Ringing...' : 'Connecting...'}
+                    </Text>
+                  )}
                   {/* Digital Timer (Exact match to 00 : 52 in reference image) */}
                   <Text style={styles.refTimerText}>
                     {call.status === 'Connected' ? formatCallTimeSpaced(callDuration) : '00 : 00'}
