@@ -38,6 +38,7 @@ export default function CallTabScreen({
   onAcceptFriendRequest,
   onDeclineFriendRequest,
   onCancelFriendRequest,
+  onRemoveFriend,
   recentCoLearners = [],
   onCancelMatch,
   onRefreshFriends,
@@ -49,6 +50,7 @@ export default function CallTabScreen({
   const [selectedGender, setSelectedGender] = useState('any'); // 'male' | 'female' | 'any'
   const [isUserOnline, setIsUserOnline] = useState(true);
   const [friendsRefreshing, setFriendsRefreshing] = useState(false);
+  const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
   const [searchFriendText, setSearchFriendText] = useState('');
   const [sentMap, setSentMap] = useState({});
 
@@ -143,6 +145,10 @@ export default function CallTabScreen({
       } catch {}
       setFriendsRefreshing(false);
     }
+  };
+
+  const confirmRemoveFriend = (friend) => {
+    setPendingFriendRemoval(String(friend.id || friend._id || friend.name || ''));
   };
 
   // Animated pulse for radar matching
@@ -626,6 +632,43 @@ export default function CallTabScreen({
                     <Text style={styles.friendReqBadgeCount}>
                       {uniquePendingRequests.length}
                     </Text>
+                    {pendingFriendRemoval === String(f.id || f._id || f.name || '') ? (
+                      <View style={styles.removeFriendConfirm}>
+                        <Text style={styles.removeFriendConfirmText}>Remove friend?</Text>
+                        <TouchableOpacity
+                          onPress={() => setPendingFriendRemoval(null)}
+                          style={styles.removeFriendCancelBtn}
+                          activeOpacity={0.8}
+                          accessibilityRole="button"
+                          accessibilityLabel="Cancel removing friend"
+                        >
+                          <Text style={styles.removeFriendCancelText}>Cancel</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => {
+                            setPendingFriendRemoval(null);
+                            onRemoveFriend && onRemoveFriend(f);
+                          }}
+                          style={styles.removeFriendConfirmBtn}
+                          activeOpacity={0.8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Confirm removing ${f.name || 'friend'}`}
+                        >
+                          <Text style={styles.removeFriendConfirmBtnText}>Remove</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        onPress={() => confirmRemoveFriend(f)}
+                        style={styles.removeFriendAction}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${f.name || 'friend'} from friends`}
+                      >
+                        <Ionicons name="person-remove-outline" size={13} color="#B91C1C" />
+                        <Text style={styles.removeFriendActionText}>Remove friend</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 )}
               </View>
@@ -1448,6 +1491,62 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#1E293B',
     marginBottom: 12,
+  },
+  removeFriendAction: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 14,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  removeFriendActionText: {
+    color: '#B91C1C',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  removeFriendConfirm: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: '#FFF7F7',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  removeFriendConfirmText: {
+    color: '#7F1D1D',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  removeFriendCancelBtn: {
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+  },
+  removeFriendCancelText: {
+    color: '#475569',
+    fontSize: 10,
+    fontWeight: '600',
+  },
+  removeFriendConfirmBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: '#B91C1C',
+  },
+  removeFriendConfirmBtnText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '700',
   },
   friendReqRow: {
     flexDirection: 'row',
