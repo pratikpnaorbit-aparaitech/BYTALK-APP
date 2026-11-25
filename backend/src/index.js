@@ -5511,8 +5511,8 @@ io.on('connection', (socket) => {
       return;
     }
 
-    const callerCallId = canonicalCallUserId(callerDoc, userId) || String(userId);
-    const calleeCallId = canonicalCallUserId(calleeDoc || targetUser, to) || String(to);
+    const callerCallId = canonicalCallUserId(callerDoc, userId);
+    const calleeCallId = canonicalCallUserId(calleeDoc || targetUser, to);
     if (!callerCallId || !calleeCallId) {
       acknowledge({ error: 'Calling requires a valid registered account.' });
       return;
@@ -5528,6 +5528,10 @@ io.on('connection', (socket) => {
       socket.data.altUserId,
       callerDoc?._id ? String(callerDoc._id) : null,
       callerDoc?.id ? String(callerDoc.id) : null,
+      callerDoc?.name,
+      callerDoc?.email,
+      socket.data.username,
+      socket.data.displayName,
     ].filter(Boolean).map(String)));
 
     const calleeIds = Array.from(new Set([
@@ -5535,8 +5539,11 @@ io.on('connection', (socket) => {
       to,
       calleeDoc?._id ? String(calleeDoc._id) : null,
       calleeDoc?.id ? String(calleeDoc.id) : null,
+      calleeDoc?.name,
+      calleeDoc?.email,
       targetUser?.id ? String(targetUser.id) : null,
       targetUser?._id ? String(targetUser._id) : null,
+      targetUser?.name,
     ].filter(Boolean).map(String)));
 
     // Check blocks
