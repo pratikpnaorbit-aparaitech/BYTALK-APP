@@ -232,15 +232,7 @@ export async function clearSession() {
 
 // Runtime-aware API base URL resolution
 function getApiUrl() {
-  if (
-    Platform.OS === 'web' &&
-    typeof window !== 'undefined' &&
-    ['localhost', '127.0.0.1'].includes(window.location?.hostname)
-  ) {
-    return `http://${window.location.hostname}:4000`;
-  }
-
-  // 1. Explicit environment variable override
+  // 1. Explicit environment variable override takes highest priority
   if (process.env.EXPO_PUBLIC_API_URL) {
     const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
     const isNativeLocalhost = Platform.OS !== 'web' && /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
@@ -248,7 +240,7 @@ function getApiUrl() {
     console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
   }
 
-  // 2. Web browser runtime
+  // 2. Web browser runtime fallback
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const host = window.location.hostname;
