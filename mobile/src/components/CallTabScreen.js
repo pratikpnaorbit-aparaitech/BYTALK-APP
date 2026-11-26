@@ -1158,7 +1158,6 @@ export default function CallTabScreen({
               Consistency matters: each call you do this week adds to your growth 🪴
             </Text>
           </View>
-          </View>
         </ScrollView>
       )}
 
@@ -1668,10 +1667,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   connectColearnersBtnText: {
-    color: '#FFFFFF',
-    fontSize: 15.5,
-    fontWeight: '700',
-  },
     color: '#FFFFFF',
     fontSize: 15.5,
     fontWeight: '700',

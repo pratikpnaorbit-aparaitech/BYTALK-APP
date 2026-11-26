@@ -1,4 +1,10 @@
-const { io } = require('socket.io-client');
+const { io } = (() => {
+  try {
+    return require('socket.io-client');
+  } catch {
+    return require('../../mobile/node_modules/socket.io-client');
+  }
+})();
 const dns = require('dns');
 dns.setServers(['8.8.8.8', '1.1.1.1']);
 
