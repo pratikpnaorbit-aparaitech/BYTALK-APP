@@ -31,6 +31,7 @@ export default function CallTabScreen({
   onStartRandomMatch,
   isMatching = false,
   isSubscribed = false,
+  preferredCallGender = 'any',
   freeTrialSecondsRemaining = 600,
   dailyFreeSecondsLimit = 600,
   connectedCallsCount = 0,
@@ -169,7 +170,6 @@ export default function CallTabScreen({
   const confirmRemoveFriend = (friend) => {
     setPendingFriendRemoval(String(friend.id || friend._id || friend.name || ''));
   };
-
   // Animated pulse for radar matching
   const pulseAnim1 = useRef(new Animated.Value(1)).current;
   const pulseAnim2 = useRef(new Animated.Value(1)).current;

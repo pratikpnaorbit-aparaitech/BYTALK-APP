@@ -376,7 +376,7 @@ function CardIllustration({ type, color, icon, imageUrl }) {
     default:
       return (
         <View style={styles.illustrationBox}>
-          <Ionicons name="chatbubbles" size={34} color={color || '#8B5CF6'} />
+          <Ionicons name={icon || 'chatbubbles'} size={34} color={color || '#8B5CF6'} />
         </View>
       );
   }
@@ -392,7 +392,7 @@ export default function AryaHomeScreen({
   request,
   socket,
 }) {
-  const [activeCategory, setActiveCategory] = useState('General'); // 'General' | 'Interview'
+  const [publishedSections, setPublishedSections] = useState(null);
   const [selectedTopic, setSelectedTopic] = useState(null);
   const [dynamicCards, setDynamicCards] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -461,6 +461,21 @@ export default function AryaHomeScreen({
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!request) return undefined;
+    request('home-content')
+      .then((content) => {
+        if (!cancelled && Array.isArray(content.sections)) setPublishedSections(content.sections);
+      })
+      .catch((error) => {
+        console.warn('[Home content] Could not load published sections:', error.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [request]);
+
   const format2 = (n) => String(n).padStart(2, '0');
   const topics = React.useMemo(() => {
     if (dynamicCards && dynamicCards.length > 0) {
@@ -494,7 +509,6 @@ export default function AryaHomeScreen({
     }
     setSelectedTopic(topic);
   };
-
   const selectPracticeMode = (mode) => {
     if (!selectedTopic) return;
     const topic = selectedTopic;
@@ -529,58 +543,33 @@ export default function AryaHomeScreen({
           </TouchableOpacity>
         </View>
 
-        {/* Tab Switcher: General | Interview */}
-        <View style={styles.tabSwitcherContainer}>
-          <TouchableOpacity
-            onPress={() => setActiveCategory('General')}
-            style={[styles.switcherTab, activeCategory === 'General' && styles.switcherTabActive]}
-            activeOpacity={0.8}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeCategory === 'General' }}
-          >
-            <Text style={[styles.switcherTabText, activeCategory === 'General' && styles.switcherTabTextActive]}>
-              General
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => setActiveCategory('Interview')}
-            style={[styles.switcherTab, activeCategory === 'Interview' && styles.switcherTabActive]}
-            activeOpacity={0.8}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeCategory === 'Interview' }}
-          >
-            <Text style={[styles.switcherTabText, activeCategory === 'Interview' && styles.switcherTabTextActive]}>
-              Interview
-            </Text>
-          </TouchableOpacity>
-        </View>
-
         {/* 2-Column Cards Grid with Floating Crown Badges */}
         <View style={styles.cardsGrid}>
-          {topics.map((topic) => (
-            <TouchableOpacity
-              key={topic.id}
-              onPress={() => handlePressCard(topic)}
-              style={styles.cardItem}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel={`Practice ${topic.title}`}
-            >
-              {/* Crown / Lock Badge floating on top center border */}
-              {Boolean(topic.isLocked || topic.isPremium || activeCategory === 'Interview') && (
-                <View style={[styles.crownBadgeFloating, topic.isLocked && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
-                  <Text style={styles.crownBadgeEmoji}>{topic.isLocked ? '🔒' : '👑'}</Text>
-                </View>
-              )}
+          {topics.map((topic) => {
+            const levelBars = topic.bars || (topic.level === 'Hard' ? 3 : topic.level === 'Medium' ? 2 : 1);
+            return (
+              <TouchableOpacity
+                key={topic.id}
+                onPress={() => handlePressCard(topic)}
+                style={styles.cardItem}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel={`Practice ${topic.title}`}
+              >
+                {/* Crown / Lock Badge floating on top center border */}
+                {Boolean(topic.isLocked || topic.isPremium || activeCategory === 'Interview') && (
+                  <View style={[styles.crownBadgeFloating, topic.isLocked && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
+                    <Text style={styles.crownBadgeEmoji}>{topic.isLocked ? '🔒' : '👑'}</Text>
+                  </View>
+                )}
 
               {/* Top Row: Signal Level Bars + Text */}
               <View style={styles.cardTopRow}>
                 <View style={styles.levelSignalContainer}>
                   <View style={styles.signalBarGroup}>
-                    <View style={[styles.signalBar, topic.bars >= 1 && styles.signalBarFilled]} />
-                    <View style={[styles.signalBar, topic.bars >= 2 && styles.signalBarFilled]} />
-                    <View style={[styles.signalBar, topic.bars >= 3 && styles.signalBarFilled]} />
+                    <View style={[styles.signalBar, levelBars >= 1 && styles.signalBarFilled]} />
+                    <View style={[styles.signalBar, levelBars >= 2 && styles.signalBarFilled]} />
+                    <View style={[styles.signalBar, levelBars >= 3 && styles.signalBarFilled]} />
                   </View>
                   <Text style={styles.levelText}>{topic.level}</Text>
                 </View>
@@ -597,8 +586,9 @@ export default function AryaHomeScreen({
                   {topic.title}
                 </Text>
               </View>
-            </TouchableOpacity>
-          ))}
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         {/* Bottom padding to leave room for the floating banner */}
@@ -981,38 +971,6 @@ const styles = StyleSheet.create({
     color: '#64748B',
     fontSize: 13,
     fontWeight: '700',
-  },
-  tabSwitcherContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#F1F0FB',
-    borderRadius: 14,
-    padding: 4,
-    marginTop: 6,
-    marginBottom: 20,
-  },
-  switcherTab: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
-    borderRadius: 11,
-  },
-  switcherTabActive: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#5843E8',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  switcherTabText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#718096',
-  },
-  switcherTabTextActive: {
-    fontWeight: '800',
-    color: '#5843E8',
   },
   cardsGrid: {
     flexDirection: 'row',

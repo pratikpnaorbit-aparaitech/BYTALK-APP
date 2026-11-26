@@ -32,6 +32,7 @@ import {
   AlertTriangle,
   Lock,
   Unlock,
+  House,
 } from 'lucide-react';
 import './style.css';
 
@@ -77,6 +78,21 @@ const PRESET_GRAPHICS = [
   { id: 'career_aspirations', label: 'Rocket Launch (Career Goals)' },
 ];
 
+const EMPTY_HOME_CARD_FORM = {
+  title: '',
+  category: 'General',
+  level: 'Easy',
+  graphic: '',
+  icon: 'chatbubbles',
+  color: '#8B5CF6',
+  bgColor: '#F5F3FF',
+  starterPrompt: '',
+};
+
+function newHomeContentId(prefix) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function App() {
   const [tab, setTab] = useState('Overview');
   const [stats, setStats] = useState({});
@@ -87,6 +103,11 @@ function App() {
   const [reports, setReports] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [homepageCards, setHomepageCards] = useState([]);
+  const [homeContent, setHomeContent] = useState({ sections: [] });
+  const [homeContentSubmitting, setHomeContentSubmitting] = useState(false);
+  const [showHomeCardModal, setShowHomeCardModal] = useState(false);
+  const [editingHomeTopicId, setEditingHomeTopicId] = useState(null);
+  const [homeCardForm, setHomeCardForm] = useState({ ...EMPTY_HOME_CARD_FORM });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
@@ -187,7 +208,7 @@ function App() {
         return fallback;
       };
 
-      const [sRes, uRes, subRes, pRes, rRes, repRes, audRes, hcRes] = await Promise.all([
+      const [sRes, uRes, subRes, pRes, rRes, repRes, audRes, hcRes, homeRes] = await Promise.all([
         safeFetch('/api/stats', {}),
         safeFetch('/api/admin/users', null).then(async (u) => u || await safeFetch('/api/users', [])),
         safeFetch('/api/admin/subscriptions', { subscriptions: [] }),
@@ -196,6 +217,7 @@ function App() {
         safeFetch('/api/reports', []),
         safeFetch('/api/admin/audit', { auditLogs: [] }),
         safeFetch('/api/admin/homepage-cards', { cards: [] }),
+        safeFetch('/api/admin/home-content', { sections: [] }),
       ]);
 
       const hasData =
@@ -215,12 +237,124 @@ function App() {
         setReports(Array.isArray(repRes) ? repRes : []);
         setAuditLogs(audRes?.auditLogs || []);
         setHomepageCards(hcRes?.cards || []);
+        setHomeContent({ sections: Array.isArray(homeRes?.sections) ? homeRes.sections : [] });
         setError('');
       }
     } catch {
       setError('Backend unreachable. Ensure backend is running on port 4000.');
     } finally {
       setLoading(false);
+    }
+  }
+
+  function updateHomeTopic(topicId, changes) {
+    setHomeContent((current) => ({
+      ...current,
+      sections: current.sections.map((section) => ({
+        ...section,
+        topics: section.topics.map((topic) => topic.id === topicId ? { ...topic, ...changes } : topic),
+      })),
+    }));
+  }
+
+  function moveHomeItem(items, index, offset) {
+    const targetIndex = index + offset;
+    if (targetIndex < 0 || targetIndex >= items.length) return items;
+    const updated = [...items];
+    [updated[index], updated[targetIndex]] = [updated[targetIndex], updated[index]];
+    return updated;
+  }
+
+  function moveHomeTopic(index, offset) {
+    setHomeContent((current) => {
+      const topics = current.sections.flatMap((section) => section.topics);
+      return {
+        sections: [{ id: 'home-cards', title: 'Home', enabled: true, topics: moveHomeItem(topics, index, offset) }],
+      };
+    });
+  }
+
+  function openAddHomeCard() {
+    setEditingHomeTopicId(null);
+    setHomeCardForm({ ...EMPTY_HOME_CARD_FORM });
+    setShowHomeCardModal(true);
+  }
+
+  function openEditHomeCard(topic) {
+    setEditingHomeTopicId(topic.id);
+    setHomeCardForm({
+      title: topic.title || '',
+      category: topic.category || 'General',
+      level: topic.level || 'Easy',
+      graphic: topic.graphic || '',
+      icon: topic.icon || 'chatbubbles',
+      color: topic.color || '#8B5CF6',
+      bgColor: topic.bgColor || '#F5F3FF',
+      starterPrompt: topic.starterPrompt || '',
+    });
+    setShowHomeCardModal(true);
+  }
+
+  function saveHomeCard(event) {
+    event.preventDefault();
+    const card = {
+      ...homeCardForm,
+      title: homeCardForm.title.trim(),
+      category: homeCardForm.category.trim() || 'General',
+      starterPrompt: homeCardForm.starterPrompt.trim(),
+    };
+    if (!card.title || !card.starterPrompt) {
+      alert('Card title and conversation starter are required.');
+      return;
+    }
+
+    if (editingHomeTopicId) {
+      updateHomeTopic(editingHomeTopicId, card);
+    } else {
+      const id = newHomeContentId('topic');
+      setHomeContent((current) => {
+        const section = current.sections[0] || { id: 'home-cards', title: 'Home', enabled: true, topics: [] };
+        return {
+          sections: [{
+            ...section,
+            topics: [...(section.topics || []), { id, ...card, enabled: true }],
+          }],
+        };
+      });
+    }
+
+    setShowHomeCardModal(false);
+  }
+
+  function removeHomeTopic(topicId) {
+    setHomeContent((current) => ({
+      sections: current.sections.map((section) => ({
+        ...section,
+        topics: section.topics.filter((topic) => topic.id !== topicId),
+      })),
+    }));
+  }
+
+  async function publishHomeContent() {
+    setHomeContentSubmitting(true);
+    try {
+      const response = await fetch(`${API}/api/admin/home-content`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(homeContent),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setError(result.error || 'Failed to publish home content.');
+        return;
+      }
+      setHomeContent(result.homeContent);
+      setError('');
+      alert('Home page cards published.');
+    } catch {
+      setError('Network error while publishing home content.');
+    } finally {
+      setHomeContentSubmitting(false);
     }
   }
 
@@ -698,6 +832,7 @@ function App() {
     ['Reports', ShieldAlert],
     ['Audit Logs', History],
   ];
+  const homeCards = homeContent.sections.flatMap((section) => section.topics);
 
   return (
     <div className="shell">
@@ -2230,6 +2365,128 @@ function App() {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {showHomeCardModal && (
+          <div
+            className="modal-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setShowHomeCardModal(false);
+            }}
+          >
+            <form className="modal-box home-card-modal" onSubmit={saveHomeCard} role="dialog" aria-modal="true" aria-labelledby="home-card-modal-title">
+              <div className="home-card-modal-heading">
+                <div>
+                  <small>HOME PAGE</small>
+                  <h4 id="home-card-modal-title">{editingHomeTopicId ? 'Edit card' : 'Add a new card'}</h4>
+                </div>
+                <button type="button" className="home-card-close" onClick={() => setShowHomeCardModal(false)} aria-label="Close form">
+                  ×
+                </button>
+              </div>
+
+              <div className="home-card-form-grid">
+                <label className="home-card-form-field">
+                  Card title
+                  <input
+                    className="home-content-input"
+                    maxLength={80}
+                    required
+                    autoFocus
+                    value={homeCardForm.title}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, title: event.target.value })}
+                    placeholder="e.g. Talk about your favorite food"
+                  />
+                </label>
+                <label className="home-card-form-field">
+                  Category
+                  <input
+                    className="home-content-input"
+                    maxLength={60}
+                    required
+                    value={homeCardForm.category}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, category: event.target.value })}
+                    placeholder="e.g. General"
+                  />
+                </label>
+                <label className="home-card-form-field">
+                  Difficulty level
+                  <select
+                    className="home-content-input"
+                    value={homeCardForm.level}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, level: event.target.value })}
+                  >
+                    <option>Easy</option>
+                    <option>Medium</option>
+                    <option>Hard</option>
+                  </select>
+                </label>
+                <label className="home-card-form-field">
+                  Card illustration
+                  <select
+                    className="home-content-input"
+                    value={homeCardForm.graphic}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, graphic: event.target.value })}
+                  >
+                    <option value="">Use icon</option>
+                    <option value="people_chatting">People chatting</option>
+                    <option value="person_walking">Person walking</option>
+                    <option value="classroom_board">Classroom board</option>
+                    <option value="child_balloon">Childhood memory</option>
+                    <option value="travel_world">Travel</option>
+                    <option value="headphones_music">Music</option>
+                    <option value="interview_handshake">Interview</option>
+                    <option value="job_interview">Job interview</option>
+                    <option value="strengths_weaknesses">Strengths and weaknesses</option>
+                    <option value="career_aspirations">Career aspirations</option>
+                  </select>
+                </label>
+                <label className="home-card-form-field">
+                  Icon name
+                  <input
+                    className="home-content-input"
+                    maxLength={40}
+                    value={homeCardForm.icon}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, icon: event.target.value })}
+                    placeholder="chatbubbles"
+                  />
+                </label>
+                <label className="home-card-form-field home-card-color-field">
+                  Card color
+                  <input
+                    type="color"
+                    value={homeCardForm.color}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, color: event.target.value })}
+                  />
+                </label>
+                <label className="home-card-form-field home-card-color-field">
+                  Background color
+                  <input
+                    type="color"
+                    value={homeCardForm.bgColor}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, bgColor: event.target.value })}
+                  />
+                </label>
+                <label className="home-card-form-field is-wide">
+                  Conversation starter
+                  <textarea
+                    className="home-content-input"
+                    maxLength={500}
+                    rows={4}
+                    required
+                    value={homeCardForm.starterPrompt}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, starterPrompt: event.target.value })}
+                    placeholder="What should the AI ask the learner?"
+                  />
+                </label>
+              </div>
+
+              <div className="modal-actions">
+                <button type="button" className="home-card-cancel" onClick={() => setShowHomeCardModal(false)}>Cancel</button>
+                <button type="submit" className="action">{editingHomeTopicId ? 'Save changes' : 'Add card'}</button>
+              </div>
+            </form>
           </div>
         )}
       </main>
