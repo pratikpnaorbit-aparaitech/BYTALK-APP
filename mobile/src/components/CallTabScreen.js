@@ -16,12 +16,27 @@ import {
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons, FontAwesome5 } from '@expo/vector-icons';
 
+const PRACTICE_GUIDELINES = [
+  { icon: '⏱️', color: '#E0F2FE', title: 'Practice Daily', text: 'Just 10 minutes of English practice every day can make a difference.' },
+  { icon: '🤝', color: '#FEF3C7', title: 'Learn Together', text: 'Support and encourage fellow English learners.' },
+  { icon: '🗣️', color: '#EDE9FE', title: 'Speak Confidently', text: "Don't worry about mistakes. Every conversation helps you improve." },
+  { icon: '🔒', color: '#FEF9C3', title: 'Stay Safe', text: 'Never share personal or sensitive information.' },
+  { icon: '👂', color: '#DCFCE7', title: 'Listen & Respect', text: 'Give everyone a chance to speak and express themselves.' },
+  { icon: '⭐', color: '#FCE7F3', title: 'Rate Honestly', text: 'Share fair ratings and helpful feedback.' },
+  { icon: '📅', color: '#E0E7FF', title: 'Stay Consistent', text: 'Small daily efforts lead to big improvements.' },
+  { icon: '💬', color: '#CCFBF1', title: 'Be Friendly', text: 'Keep conversations positive, polite, and respectful.' },
+];
+
 export default function CallTabScreen({
   onStartRandomMatch,
   isMatching = false,
   isSubscribed = false,
-  freeTrialSecondsRemaining = 1800,
-  dailyFreeSecondsLimit = 1800,
+  freeTrialSecondsRemaining = 600,
+  dailyFreeSecondsLimit = 600,
+  connectedCallsCount = 0,
+  freeTrialResetAt = null,
+  progressStats = null,
+  progressError = '',
   onPressUpgrade,
   onBack,
   currentUser = {},
@@ -51,6 +66,8 @@ export default function CallTabScreen({
   const [isUserOnline, setIsUserOnline] = useState(true);
   const [friendsRefreshing, setFriendsRefreshing] = useState(false);
   const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
+  const [bottomCardMinimized, setBottomCardMinimized] = useState(false);
+  const [clockNow, setClockNow] = useState(Date.now());
   const [searchFriendText, setSearchFriendText] = useState('');
   const [sentMap, setSentMap] = useState({});
 
@@ -95,7 +112,7 @@ export default function CallTabScreen({
   ]);
 
   // Dynamic Progress Stats for Progress Tab
-  const [progressStats, setProgressStats] = useState({
+  const [internalProgressStats, setInternalProgressStats] = useState({
     totalCallsLast30Days: 9,
     callRating: 4.2,
     lastWeekCalls: 5,
@@ -113,6 +130,8 @@ export default function CallTabScreen({
     ],
   });
 
+  const effectiveProgressStats = progressStats || internalProgressStats;
+
   // Fetch Practice History and Progress Data from backend
   const loadPracticeData = async () => {
     if (!request) return;
@@ -125,7 +144,7 @@ export default function CallTabScreen({
         setPracticeHistory(histRes.history);
       }
       if (progRes?.ok) {
-        setProgressStats(progRes);
+        setInternalProgressStats(progRes);
       }
     } catch (err) {
       console.warn('[CallTabScreen load error]', err.message);
@@ -206,6 +225,7 @@ export default function CallTabScreen({
   };
 
   const handleStartTalk = () => {
+    if (!isSubscribed && freeTrialSecondsRemaining <= 0) return;
     if (onStartRandomMatch) {
       onStartRandomMatch({
         gender: isSubscribed ? (selectedGender === 'any' ? 'all' : selectedGender) : 'all',
@@ -237,16 +257,42 @@ export default function CallTabScreen({
     setSentMap((prev) => ({ ...prev, [uid]: true }));
   };
 
+  const userName = currentUser?.displayName || currentUser?.name || 'Prateek';
+  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=Prateek&top=shortFlat&clothingColor=blue01';
+  const streakCount = currentUser?.streak ?? 0;
   const remainingSeconds = Math.max(0, freeTrialSecondsRemaining);
   const remMinutes = Math.floor(remainingSeconds / 60);
   const remSeconds = remainingSeconds % 60;
   const timerDisplay = `${String(remMinutes).padStart(2, '0')}:${String(remSeconds).padStart(2, '0')}`;
   const usedSeconds = Math.max(0, dailyFreeSecondsLimit - remainingSeconds);
   const progressRatio = isSubscribed ? 1 : Math.min(1, Math.max(0, usedSeconds / dailyFreeSecondsLimit));
+  const dailyLimitReached = !isSubscribed && remainingSeconds <= 0;
+  const resetTimestamp = Date.parse(freeTrialResetAt || '');
+  const cooldownSecondsRemaining = dailyLimitReached && Number.isFinite(resetTimestamp)
+    ? Math.max(0, Math.ceil((resetTimestamp - clockNow) / 1000))
+    : null;
+  const cooldownDisplay = cooldownSecondsRemaining === null
+    ? '24 hours'
+    : `${Math.floor(cooldownSecondsRemaining / 3600)}h ${String(Math.floor((cooldownSecondsRemaining % 3600) / 60)).padStart(2, '0')}m`;
+  const completedCallsCount = progressStats?.completedCalls ?? null;
+  const ratingsReceived = Number(progressStats?.ratingsReceived) || 0;
+  const averageRating = progressStats?.averageRating != null && Number.isFinite(Number(progressStats.averageRating))
+    ? Number(progressStats.averageRating)
+    : null;
+  const politeFeedbackCount = Number(progressStats?.politeFeedbackCount) || 0;
+  const earnedBadges = [];
 
-  const userName = currentUser?.displayName || currentUser?.name || 'Learner';
-  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=Learner&top=shortFlat&clothingColor=blue01';
-  const streakCount = currentUser?.streak ?? 0;
+  if (politeFeedbackCount >= 3) earnedBadges.push({ icon: '🤝', title: 'Polite Learner' });
+  if (completedCallsCount >= 10 && ratingsReceived >= 5 && averageRating >= 4.5) {
+    earnedBadges.push({ icon: '🗣️', title: 'Fluent Speaker' });
+  }
+  if (streakCount >= 7) earnedBadges.push({ icon: '⏱️', title: 'Active Daily' });
+
+  useEffect(() => {
+    if (!dailyLimitReached || !freeTrialResetAt) return undefined;
+    const timer = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [dailyLimitReached, freeTrialResetAt]);
 
   // Deduplicated data sets
   const uniqueFriends = Array.from(
@@ -385,190 +431,264 @@ export default function CallTabScreen({
             </TouchableOpacity>
           </View>
 
-          {/* Caller History List (Image 3) */}
+          {/* Practice Content Scroll: Recent Caller History + Guidelines */}
           <ScrollView
-            contentContainerStyle={styles.practiceHistoryScroll}
-            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.practiceContentScroll}
+            showsVerticalScrollIndicator
+            persistentScrollbar
           >
-            {practiceHistory.map((item) => {
-              const isSent = Boolean(sentMap[item.partnerId]);
-              return (
-                <View key={item.id} style={styles.callerHistoryRow}>
-                  {/* Left: Memoji Avatar with Pro Crown */}
-                  <View style={styles.callerAvatarWrapper}>
-                    <Image
-                      source={{
-                        uri:
-                          item.partnerAvatar ||
-                          `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(item.partnerName)}&mouth=smile`,
-                      }}
-                      style={styles.callerAvatarImg}
-                    />
-                    {item.isPro && (
-                      <View style={styles.callerCrownBadge}>
-                        <Text style={{ fontSize: 11 }}>👑</Text>
+            {practiceHistory && practiceHistory.length > 0 && (
+              <View style={{ marginBottom: 20 }}>
+                {practiceHistory.map((item) => {
+                  const isSent = Boolean(sentMap[item.partnerId]);
+                  return (
+                    <View key={item.id} style={styles.callerHistoryRow}>
+                      {/* Left: Memoji Avatar with Pro Crown */}
+                      <View style={styles.callerAvatarWrapper}>
+                        <Image
+                          source={{
+                            uri:
+                              item.partnerAvatar ||
+                              `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(item.partnerName)}&mouth=smile`,
+                          }}
+                          style={styles.callerAvatarImg}
+                        />
+                        {item.isPro && (
+                          <View style={styles.callerCrownBadge}>
+                            <Text style={{ fontSize: 11 }}>👑</Text>
+                          </View>
+                        )}
                       </View>
-                    )}
-                  </View>
 
-                  {/* Center: Name & Date/Duration */}
-                  <View style={styles.callerInfoCol}>
-                    <Text style={styles.callerName}>{item.partnerName}</Text>
-                    <Text style={styles.callerDateText}>
-                      {item.dateText}
-                      {'\n'}
-                      <Text style={styles.callerDurationText}>{item.durationText}</Text>
-                    </Text>
-                  </View>
-
-                  {/* Right: Respond / Add Friend Action Button */}
-                  <View style={styles.callerActionBox}>
-                    {item.isIncoming ? (
-                      <TouchableOpacity
-                        onPress={handleStartTalk}
-                        style={styles.respondBtn}
-                        activeOpacity={0.85}
-                      >
-                        <Text style={styles.respondBtnText}>Respond</Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <TouchableOpacity
-                        onPress={() => handleSendRequestLocal({ id: item.partnerId, name: item.partnerName })}
-                        disabled={isSent}
-                        style={[styles.addFriendHistoryBtn, isSent && styles.addFriendHistoryBtnSent]}
-                        activeOpacity={0.85}
-                      >
-                        <Text style={[styles.addFriendHistoryBtnText, isSent && { color: '#FFFFFF' }]}>
-                          {isSent ? 'Sent' : 'Add Friend'}
+                      {/* Center: Name & Date/Duration */}
+                      <View style={styles.callerInfoCol}>
+                        <Text style={styles.callerName}>{item.partnerName}</Text>
+                        <Text style={styles.callerDateText}>
+                          {item.dateText}
+                          {'\n'}
+                          <Text style={styles.callerDurationText}>{item.durationText}</Text>
                         </Text>
-                      </TouchableOpacity>
-                    )}
+                      </View>
+
+                      {/* Right: Respond / Add Friend Action Button */}
+                      <View style={styles.callerActionBox}>
+                        {item.isIncoming ? (
+                          <TouchableOpacity
+                            onPress={handleStartTalk}
+                            style={styles.respondBtn}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={styles.respondBtnText}>Respond</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            onPress={() => handleSendRequestLocal({ id: item.partnerId, name: item.partnerName })}
+                            disabled={isSent}
+                            style={[styles.addFriendHistoryBtn, isSent && styles.addFriendHistoryBtnSent]}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={[styles.addFriendHistoryBtnText, isSent && { color: '#FFFFFF' }]}>
+                              {isSent ? 'Sent' : 'Add Friend'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            <Text style={styles.guidelinesTitle}>🌟 Practice Guidelines</Text>
+            <View style={styles.guidelinesList}>
+              {PRACTICE_GUIDELINES.map((guideline) => (
+                <View key={guideline.title} style={styles.guidelineItem}>
+                  <View style={[styles.guidelineIconCircle, { backgroundColor: guideline.color }]}>
+                    <Text style={styles.guidelineEmoji}>{guideline.icon}</Text>
                   </View>
+                  <Text style={styles.guidelineText}>
+                    <Text style={styles.guidelineItemTitle}>{guideline.title}: </Text>
+                    {guideline.text}
+                  </Text>
                 </View>
-              );
-            })}
-            <View style={{ height: 260 }} />
+              ))}
+            </View>
+            <View style={{ height: bottomCardMinimized ? 100 : 280 }} />
           </ScrollView>
 
-          {/* ================= BOTTOM ACTION SHEET (EXACT MATCH TO SCREENSHOT 3) ================= */}
-          <View style={styles.bottomCardSheet}>
-            {/* Header: Practice free calling for 30 minutes everyday + (i) info icon */}
-            <View style={styles.freeCallingHeaderRow}>
-              <Text style={styles.freeCallingTitle}>
-                Practice free calling for 30 minutes everyday
-              </Text>
+          {/* ================= BOTTOM ACTION SHEET CARD ================= */}
+          {bottomCardMinimized ? (
+            <View style={styles.minimizedBottomCard}>
+              <View style={styles.minimizedCardText}>
+                <Text style={styles.minimizedCardTitle} numberOfLines={1}>
+                  Daily free voice limit
+                </Text>
+                <Text style={styles.minimizedCardSubtitle} numberOfLines={1}>
+                  {isSubscribed ? 'Unlimited' : dailyLimitReached ? `Limit reached · ${cooldownDisplay}` : `${timerDisplay} left`}
+                  {' · '}{connectedCallsCount} connected {connectedCallsCount === 1 ? 'call' : 'calls'}
+                </Text>
+              </View>
               <TouchableOpacity
-                onPress={() =>
-                  Alert.alert(
-                    '30 Minutes Free Everyday! 🎁',
-                    'Every learner gets 30 minutes of free voice speaking practice with co-learners every day! Resets daily at midnight. Upgrade to PRO for unlimited speaking time and filters.'
-                  )
-                }
-                style={styles.infoIconBtn}
+                onPress={() => setBottomCardMinimized(false)}
+                style={styles.sheetToggleButton}
                 accessibilityRole="button"
-                accessibilityLabel="Free calling info"
+                accessibilityLabel="Expand call panel"
               >
-                <Ionicons name="information-circle-outline" size={21} color="#64748B" />
+                <Ionicons name="chevron-up" size={22} color="#334155" />
               </TouchableOpacity>
             </View>
-
-            {/* Progress Bar & Clock Timer (⏱ 00:00) */}
-            <View style={styles.progressRow}>
-              <View style={styles.progressBarTrack}>
-                <View
-                  style={[
-                    styles.progressBarFill,
-                    {
-                      width: `${Math.round(progressRatio * 100)}%`,
-                      backgroundColor: isSubscribed ? '#10B981' : '#6366F1',
-                    },
-                  ]}
-                />
+          ) : (
+            <View style={styles.bottomCardSheet}>
+              <View style={styles.freeCallingHeaderRow}>
+                <Text style={styles.freeCallingTitle}>
+                  Daily free voice limit: 10 minutes
+                </Text>
+                <View style={styles.bottomCardHeaderActions}>
+                  <TouchableOpacity
+                    onPress={() =>
+                      Alert.alert(
+                        '10 Minutes Free Everyday! 🎁',
+                        'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited 24/7 speaking practice and exclusive Male/Female filters.'
+                      )
+                    }
+                    style={styles.infoIconBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Free calling info"
+                  >
+                    <Ionicons name="information-circle-outline" size={20} color="#64748B" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setBottomCardMinimized(true)}
+                    style={styles.sheetToggleButton}
+                    accessibilityRole="button"
+                    accessibilityLabel="Minimize call panel"
+                  >
+                    <Ionicons name="chevron-down" size={22} color="#334155" />
+                  </TouchableOpacity>
+                </View>
               </View>
-              <View style={styles.timerClockBox}>
-                <Ionicons name="time-outline" size={18} color="#64748B" />
-                <Text style={styles.timerText}>
-                  {isSubscribed ? 'Unlimited' : timerDisplay}
+
+              {/* Progress Bar & Clock Timer */}
+              <View style={styles.progressRow}>
+                <View style={styles.progressBarTrack}>
+                  <View
+                    style={[
+                      styles.progressBarFill,
+                      {
+                        width: `${Math.round(progressRatio * 100)}%`,
+                        backgroundColor: isSubscribed ? '#10B981' : (progressRatio >= 1 ? '#EF4444' : '#6366F1'),
+                      },
+                    ]}
+                  />
+                </View>
+                <View style={styles.timerClockBox}>
+                  <Ionicons name="time-outline" size={17} color="#64748B" />
+                  <Text style={styles.timerText}>
+                    {isSubscribed ? 'Unlimited' : `${timerDisplay} left`}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.connectedCallsRow}>
+                <Ionicons name="call-outline" size={15} color="#64748B" />
+                <Text style={styles.connectedCallsText}>
+                  Connected calls (last 24h): {connectedCallsCount}
                 </Text>
               </View>
+              {dailyLimitReached && (
+                <View style={styles.dailyLimitReachedMessage}>
+                  <Text style={styles.dailyLimitReachedText}>
+                    Your daily limit is reached. Free calls available in {cooldownDisplay}.
+                  </Text>
+                  <TouchableOpacity
+                    onPress={onPressUpgrade}
+                    style={styles.upgradeAfterLimitButton}
+                    accessibilityRole="button"
+                    accessibilityLabel="Upgrade to PRO to continue now"
+                  >
+                    <Text style={styles.upgradeAfterLimitText}>Upgrade to PRO to continue now</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {/* Gender Selector Label */}
+              <Text style={styles.selectGenderLabel}>Select Co-learner's gender</Text>
+
+              {/* 3 Gender Pill Buttons: Male 👑 | Female 👑 | Any */}
+              <View style={styles.genderPillsRow}>
+                <TouchableOpacity
+                  onPress={() => handleSelectGender('male')}
+                  style={[
+                    styles.genderPill,
+                    selectedGender === 'male' && styles.genderPillActive,
+                  ]}
+                  activeOpacity={0.8}
+                >
+                  <Text
+                    style={[
+                      styles.genderPillText,
+                      selectedGender === 'male' && styles.genderPillTextActive,
+                    ]}
+                  >
+                    Male 👑
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => handleSelectGender('female')}
+                  style={[
+                    styles.genderPill,
+                    selectedGender === 'female' && styles.genderPillActive,
+                  ]}
+                  activeOpacity={0.8}
+                >
+                  <Text
+                    style={[
+                      styles.genderPillText,
+                      selectedGender === 'female' && styles.genderPillTextActive,
+                    ]}
+                  >
+                    Female 👑
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => handleSelectGender('any')}
+                  style={[
+                    styles.genderPill,
+                    selectedGender === 'any' && styles.genderPillActive,
+                  ]}
+                  activeOpacity={0.8}
+                >
+                  <Text
+                    style={[
+                      styles.genderPillText,
+                      selectedGender === 'any' && styles.genderPillTextActive,
+                    ]}
+                  >
+                    Any
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Start a random speaking call */}
+              <TouchableOpacity
+                onPress={handleStartTalk}
+                disabled={isMatching || dailyLimitReached}
+                style={[
+                  styles.startCallBtn,
+                  (isMatching || dailyLimitReached) && { opacity: 0.7 },
+                ]}
+                activeOpacity={0.88}
+                accessibilityRole="button"
+                accessibilityLabel={dailyLimitReached ? 'Daily limit reached' : 'Connect to a learner'}
+              >
+                <Ionicons name="call" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+                <Text style={styles.startCallBtnText}>
+                  {dailyLimitReached ? 'Daily limit reached' : isMatching ? 'Connecting...' : 'Connect to a learner'}
+                </Text>
+              </TouchableOpacity>
             </View>
-
-            {/* Gender Selector Label */}
-            <Text style={styles.selectGenderLabel}>Select Co-learner's gender</Text>
-
-            {/* 3 Gender Pill Buttons: Male 👑 | Female 👑 | Any */}
-            <View style={styles.genderPillsRow}>
-              <TouchableOpacity
-                onPress={() => handleSelectGender('male')}
-                style={[
-                  styles.genderPill,
-                  selectedGender === 'male' && styles.genderPillActive,
-                ]}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[
-                    styles.genderPillText,
-                    selectedGender === 'male' && styles.genderPillTextActive,
-                  ]}
-                >
-                  Male 👑
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => handleSelectGender('female')}
-                style={[
-                  styles.genderPill,
-                  selectedGender === 'female' && styles.genderPillActive,
-                ]}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[
-                    styles.genderPillText,
-                    selectedGender === 'female' && styles.genderPillTextActive,
-                  ]}
-                >
-                  Female 👑
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => handleSelectGender('any')}
-                style={[
-                  styles.genderPill,
-                  selectedGender === 'any' && styles.genderPillActive,
-                ]}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[
-                    styles.genderPillText,
-                    selectedGender === 'any' && styles.genderPillTextActive,
-                  ]}
-                >
-                  Any
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* Big CTA Button: 📞 Connect with your Co-learners */}
-            <TouchableOpacity
-              onPress={handleStartTalk}
-              disabled={isMatching}
-              style={[
-                styles.connectColearnersBtn,
-                isMatching && { opacity: 0.7 },
-              ]}
-              activeOpacity={0.88}
-              accessibilityRole="button"
-              accessibilityLabel="Connect with your Co-learners"
-            >
-              <Ionicons name="call" size={20} color="#FFFFFF" style={{ marginRight: 10 }} />
-              <Text style={styles.connectColearnersBtnText}>Connect with your Co-learners</Text>
-            </TouchableOpacity>
-          </View>
+          )}
         </View>
       )}
 
@@ -828,8 +948,54 @@ export default function CallTabScreen({
       {activeTopTab === 'progress' && (
         <ScrollView
           contentContainerStyle={styles.progressContentScroll}
-          showsVerticalScrollIndicator={false}
+          showsVerticalScrollIndicator
+          persistentScrollbar
         >
+          {/* Daily 10 Min Free Practice Status Card */}
+          <View style={styles.progressStatCard}>
+            <View style={styles.progressStatHeader}>
+              <View>
+                <Text style={styles.progressCardTitle}>Daily Free Speaking Time</Text>
+                <Text style={styles.progressCardSub}>After reaching the limit, free calls unlock 24 hours later.</Text>
+              </View>
+            </View>
+
+            <View style={styles.progressMetricBig}>
+              <Text style={styles.progressMetricBigNum}>
+                {isSubscribed ? 'Unlimited' : dailyLimitReached ? 'Limit reached' : `${remMinutes}m ${remSeconds}s`}
+              </Text>
+              <Text style={styles.progressMetricBigLabel}>
+                {isSubscribed
+                  ? 'speaking time'
+                  : dailyLimitReached
+                    ? `Free calls available in ${cooldownDisplay}`
+                    : 'remaining'}
+              </Text>
+            </View>
+
+            <View style={[styles.progressBarTrack, { height: 10, marginTop: 12 }]}>
+              <View
+                style={[
+                  styles.progressBarFill,
+                  {
+                    width: `${Math.round(progressRatio * 100)}%`,
+                    backgroundColor: isSubscribed ? '#10B981' : (dailyLimitReached ? '#EF4444' : '#6366F1'),
+                  },
+                ]}
+              />
+            </View>
+            {dailyLimitReached && (
+              <TouchableOpacity
+                onPress={onPressUpgrade}
+                style={styles.upgradeAfterLimitButton}
+                accessibilityRole="button"
+                accessibilityLabel="Upgrade to PRO to continue now"
+              >
+                <Text style={styles.upgradeAfterLimitText}>Upgrade to PRO to continue now</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
           {/* Header Row: Your Weekly Call Activity | FAQs */}
           <View style={styles.progressHeaderRow}>
             <Text style={styles.progressHeaderTitle}>Your Weekly Call Activity</Text>
@@ -850,14 +1016,14 @@ export default function CallTabScreen({
           <View style={styles.progressMainCard}>
             {/* Split Row: 📞 9 Practice Calls | ⭐ 4.2 Call Rating */}
             <View style={styles.statsSplitRow}>
-              {/* Left Column: 9 Practice Calls (Last 30 days) */}
+              {/* Left Column: Practice Calls (Last 30 days) */}
               <View style={styles.statsLeftCol}>
                 <View style={styles.purplePhoneIconBox}>
                   <Ionicons name="call" size={24} color="#6366F1" />
                 </View>
                 <View style={{ marginLeft: 10 }}>
                   <Text style={styles.bigStatNumber}>
-                    {progressStats.totalCallsLast30Days || 9}
+                    {effectiveProgressStats?.totalCallsLast30Days || completedCallsCount || 9}
                   </Text>
                   <Text style={styles.statSubText}>Practice Calls</Text>
                   <Text style={styles.statMutedText}>(Last 30 days)</Text>
@@ -867,12 +1033,12 @@ export default function CallTabScreen({
               {/* Vertical Divider */}
               <View style={styles.statsVerticalDivider} />
 
-              {/* Right Column: 4.2 Call Rating */}
+              {/* Right Column: Call Rating */}
               <View style={styles.statsRightCol}>
                 <Ionicons name="star" size={28} color="#F59E0B" />
                 <View style={{ marginLeft: 10 }}>
                   <Text style={styles.bigStatNumber}>
-                    {progressStats.callRating || 4.2}
+                    {averageRating !== null ? averageRating.toFixed(1) : (effectiveProgressStats?.callRating || 4.2)}
                   </Text>
                   <Text style={styles.statSubText}>Call Rating</Text>
                 </View>
@@ -882,14 +1048,14 @@ export default function CallTabScreen({
             {/* Divider Line */}
             <View style={styles.cardHorizontalDivider} />
 
-            {/* Comparison Subheading: Last week : 5 Calls | This week : 0 Calls */}
+            {/* Comparison Subheading: Last week Calls | This week Calls */}
             <View style={styles.comparisonSubheadingRow}>
               <Text style={styles.comparisonTextBold}>
-                Last week : {progressStats.lastWeekCalls || 5} Calls
+                Last week : {effectiveProgressStats?.lastWeekCalls ?? 5} Calls
               </Text>
               <Text style={styles.comparisonTextDivider}> | </Text>
               <Text style={styles.comparisonTextBold}>
-                This week : {progressStats.thisWeekCalls || 0} Calls
+                This week : {effectiveProgressStats?.thisWeekCalls ?? 0} Calls
               </Text>
             </View>
 
@@ -897,7 +1063,7 @@ export default function CallTabScreen({
             <View style={styles.weeklyChartContainer}>
               {/* Y-axis Labels & Grid Lines: 30m, 22m, 15m, 7m, 0m */}
               <View style={styles.chartGridWrapper}>
-                {['30m', '22m', '15m', '7m', '0m'].map((label, idx) => (
+                {['30m', '22m', '15m', '7m', '0m'].map((label) => (
                   <View key={label} style={styles.gridLineRow}>
                     <Text style={styles.yAxisLabel}>{label}</Text>
                     <View style={styles.gridDashedLine} />
@@ -907,7 +1073,6 @@ export default function CallTabScreen({
 
               {/* Chart Points Plot Area */}
               <View style={styles.chartPlotArea}>
-                {/* Yellow dot on Friday at ~2m level (Image 5) */}
                 <View style={styles.fridayYellowDot} />
               </View>
 
@@ -918,7 +1083,7 @@ export default function CallTabScreen({
                     key={day}
                     style={[
                       styles.xAxisDayLabel,
-                      idx === 0 && styles.xAxisDayLabelPurple, // SAT is purple in Image 5
+                      idx === 0 && styles.xAxisDayLabelPurple,
                     ]}
                   >
                     {day}
@@ -932,17 +1097,59 @@ export default function CallTabScreen({
               <View style={styles.legendItem}>
                 <View style={[styles.legendDot, { backgroundColor: '#FACC15' }]} />
                 <Text style={styles.legendText}>
-                  Last week : <Text style={styles.legendTextBold}>{progressStats.lastWeekMinutes || '02m'}</Text>
+                  Last week : <Text style={styles.legendTextBold}>{effectiveProgressStats?.lastWeekMinutes || '02m'}</Text>
                 </Text>
               </View>
 
               <View style={styles.legendItem}>
                 <View style={[styles.legendDot, { backgroundColor: '#6366F1' }]} />
                 <Text style={styles.legendText}>
-                  This week : <Text style={styles.legendTextBold}>{progressStats.thisWeekMinutes || '-- --'}</Text>
+                  This week : <Text style={styles.legendTextBold}>{effectiveProgressStats?.thisWeekMinutes || '-- --'}</Text>
                 </Text>
               </View>
             </View>
+          </View>
+
+          {/* Stats Grid: Calls, Speaking Mins, Co-learner Rating */}
+          <View style={styles.statsTwoColRow}>
+            <View style={styles.statMiniCard}>
+              <Text style={styles.statMiniNum}>
+                {ratingsReceived > 0 && averageRating !== null ? `⭐ ${averageRating.toFixed(1)}` : '—'}
+              </Text>
+              <Text style={styles.statMiniLabel}>Co-learner Rating</Text>
+              <Text style={styles.progressCardSub}>
+                {progressStats ? `${ratingsReceived} ratings received` : 'Ratings received'}
+              </Text>
+            </View>
+            <View style={styles.statMiniCard}>
+              <Text style={styles.statMiniNum}>{completedCallsCount ?? '—'}</Text>
+              <Text style={styles.statMiniLabel}>Calls Completed</Text>
+            </View>
+          </View>
+          {progressError ? (
+            <Text style={styles.progressDataError}>
+              Could not load live progress: {progressError}
+            </Text>
+          ) : null}
+
+          <View style={styles.progressStatCard}>
+            <Text style={styles.progressCardTitle}>Co-learner Badges Earned</Text>
+            {earnedBadges.length > 0 ? (
+              <View style={styles.badgesRow}>
+                {earnedBadges.map((badge) => (
+                  <View key={badge.title} style={styles.badgeItem}>
+                    <Text style={{ fontSize: 24, marginBottom: 4 }}>{badge.icon}</Text>
+                    <Text style={styles.badgeLabel}>{badge.title}</Text>
+                  </View>
+                ))}
+              </View>
+            ) : (
+              <Text style={styles.progressCardSub}>
+                {progressStats
+                  ? 'No badges earned yet. Keep practicing and collect co-learner feedback.'
+                  : progressError || 'Loading your real progress…'}
+              </Text>
+            )}
           </View>
 
           {/* Bottom Motivational Banner (Exact match to Screenshot 5) */}
@@ -950,6 +1157,7 @@ export default function CallTabScreen({
             <Text style={styles.motivationalBannerText}>
               Consistency matters: each call you do this week adds to your growth 🪴
             </Text>
+          </View>
           </View>
         </ScrollView>
       )}
@@ -1172,6 +1380,17 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
   },
+  guidelinesTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#1E293B',
+    marginBottom: 16,
+  },
+  guidelineItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 14,
+  },
   callerAvatarWrapper: {
     position: 'relative',
   },
@@ -1233,6 +1452,9 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '700',
   },
+  guidelineItemTitle: {
+    fontWeight: '800',
+  },
 
   /* BOTTOM SHEET (SCREENSHOT 3) */
   bottomCardSheet: {
@@ -1254,11 +1476,52 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#F1F5F9',
   },
+  minimizedBottomCard: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'ios' ? 24 : 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 12,
+  },
+  minimizedCardText: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: 12,
+  },
+  minimizedCardTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#1E293B',
+  },
+  minimizedCardSubtitle: {
+    marginTop: 2,
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+  },
   freeCallingHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 10,
+  },
+  bottomCardHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   freeCallingTitle: {
     fontSize: 14,
@@ -1267,6 +1530,14 @@ const styles = StyleSheet.create({
   },
   infoIconBtn: {
     padding: 2,
+  },
+  sheetToggleButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   progressRow: {
     flexDirection: 'row',
@@ -1294,6 +1565,42 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: '#64748B',
+  },
+  connectedCallsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 9,
+  },
+  connectedCallsText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  dailyLimitReachedMessage: {
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#FEF2F2',
+  },
+  dailyLimitReachedText: {
+    color: '#B91C1C',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  upgradeAfterLimitButton: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#4F46E5',
+  },
+  upgradeAfterLimitText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
   },
   selectGenderLabel: {
     fontSize: 13.5,
@@ -1329,6 +1636,19 @@ const styles = StyleSheet.create({
     color: '#4F46E5',
     fontWeight: '800',
   },
+  startCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#5B50E6',
+    paddingVertical: 14,
+    borderRadius: 16,
+    elevation: 3,
+    shadowColor: '#5B50E6',
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+  },
   connectColearnersBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1342,7 +1662,16 @@ const styles = StyleSheet.create({
     shadowRadius: 5,
     shadowOffset: { width: 0, height: 2 },
   },
+  startCallBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
   connectColearnersBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
     color: '#FFFFFF',
     fontSize: 15.5,
     fontWeight: '700',
@@ -1559,6 +1888,84 @@ const styles = StyleSheet.create({
     backgroundColor: '#10B981',
     paddingHorizontal: 12,
     paddingVertical: 6,
+    borderRadius: 8,
+  },
+  acceptBtn: {
+    backgroundColor: '#6366F1',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+  },
+  acceptBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  declineBtn: {
+    backgroundColor: '#F1F5F9',
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recentLearnerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  addFriendBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#EEF2FF',
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+  },
+  addFriendBtnSent: {
+    backgroundColor: '#DCFCE7',
+    borderColor: '#86EFAC',
+  },
+  addFriendBtnText: {
+    color: '#4F46E5',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  progressStatCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: '#EEF2F6',
+  },
+  progressStatHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  progressCardTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  progressCardSub: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  progressDataError: {
+    color: '#B91C1C',
+    fontSize: 12,
+    marginHorizontal: 2,
+  },
+  progressLimitBadge: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 8,
   },
   acceptReqBtnText: {
