@@ -3259,8 +3259,9 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
       sender = req.authenticatedUser;
     }
 
-    // Requirement: Only users with an active paid subscription can send friend requests (expired subscriptions cannot)
-    if (!isPaidSubscriber(sender)) {
+    // Requirement: Allow friend requests if paid subscriber OR if between practice call partners / during or after practice call
+    const isPracticeCall = Boolean(req.body?.isPracticeCall || req.body?.practicePartner);
+    if (!isPaidSubscriber(sender) && !isPracticeCall) {
       return res.status(403).json({
         error: 'A BYTALK PRO subscription is required to send friend requests. Please subscribe to continue.',
         code: 'subscription_required',
@@ -5527,7 +5528,7 @@ io.on('connection', (socket) => {
   });
 
   // PRACTICE MATCHING: Find a Partner / Connect with Co-learners
-  socket.on('practice:find_partner', async ({ preferredGender = 'all' } = {}, acknowledge = () => {}) => {
+  socket.on('practice:find_partner', async ({ } = {}, acknowledge = () => {}) => {
     try {
       let userDoc = null;
       if (mongoose.isValidObjectId(userId)) userDoc = await User.findById(userId);
@@ -5567,10 +5568,9 @@ io.on('connection', (socket) => {
       practiceMatchQueue.delete(userId);
       if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
 
-      // Search for an eligible partner in the queue
+      // Search for an eligible partner in the queue (pure random pairing, no gender filter)
       let matchedCandidate = null;
       const recentPartners = practiceRecentPartners.get(userId) || new Set();
-      const isWildcardGender = (g) => !g || ['all', 'any', 'everyone', '*'].includes(String(g).toLowerCase().trim());
 
       for (const [candidateId, entry] of practiceMatchQueue.entries()) {
         if (candidateId === userId || (socket.data.altUserId && candidateId === socket.data.altUserId)) continue;
@@ -5600,16 +5600,6 @@ io.on('connection', (socket) => {
 
         // Check blocks
         if (userDoc?.blockedUsers?.some((b) => String(b) === candidateId) || entry.userDoc?.blockedUsers?.some((b) => String(b) === userId)) {
-          continue;
-        }
-
-        // Gender filter matching: 'all' and 'any' must act as wildcards
-        const userGender = (userDoc?.gender || '').toLowerCase().trim();
-        const candGender = (entry.userDoc?.gender || '').toLowerCase().trim();
-        if (!isWildcardGender(preferredGender) && candGender && candGender !== preferredGender.toLowerCase().trim()) {
-          continue;
-        }
-        if (!isWildcardGender(entry.preferredGender) && userGender && userGender !== entry.preferredGender.toLowerCase().trim()) {
           continue;
         }
 
@@ -5704,7 +5694,6 @@ io.on('connection', (socket) => {
           userId,
           socketId: socket.id,
           userDoc,
-          preferredGender,
           joinedAt: Date.now(),
         });
 

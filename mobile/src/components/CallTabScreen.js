@@ -30,6 +30,8 @@ const PRACTICE_GUIDELINES = [
 export default function CallTabScreen({
   onStartRandomMatch,
   isMatching = false,
+  matchingStatus = 'searching',
+  hideTopHeader = true,
   isSubscribed = false,
   freeTrialSecondsRemaining = 600,
   dailyFreeSecondsLimit = 600,
@@ -62,7 +64,6 @@ export default function CallTabScreen({
 }) {
   const [activeTopTab, setActiveTopTab] = useState('practice'); // 'practice' | 'friends' | 'progress'
   const [friendsSubTab, setFriendsSubTab] = useState('friends'); // 'friends' | 'requests'
-  const [selectedGender, setSelectedGender] = useState('any'); // 'male' | 'female' | 'any'
   const [isUserOnline, setIsUserOnline] = useState(true);
   const [friendsRefreshing, setFriendsRefreshing] = useState(false);
   const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
@@ -208,47 +209,33 @@ export default function CallTabScreen({
     }
   }, [isMatching]);
 
-  const handleSelectGender = (gender) => {
-    if (gender !== 'any' && !isSubscribed) {
-      Alert.alert(
-        '👑 PRO Feature',
-        'Gender filter is an exclusive BYTALK PRO feature. Upgrade to PRO to select Male or Female co-learners.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Get PRO', onPress: () => onPressUpgrade && onPressUpgrade() },
-        ]
-      );
+  const handleStartTalk = () => {
+    if (isMatching) return;
+    if (!isSubscribed && freeTrialSecondsRemaining <= 0) {
+      if (onPressUpgrade) onPressUpgrade();
       return;
     }
-    setSelectedGender(gender);
-  };
-  const handleStartTalk = () => {
-    if (!isSubscribed && freeTrialSecondsRemaining <= 0) return;
     if (onStartRandomMatch) {
       onStartRandomMatch();
     }
   };
 
   const handleSendRequestLocal = async (targetUser) => {
-    if (!isSubscribed) {
-      Alert.alert(
-        'Subscribe to continue',
-        'An active BYTALK PRO subscription is required to send friend requests. Please subscribe to continue.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Subscribe to continue', onPress: () => onPressUpgrade && onPressUpgrade() },
-        ]
-      );
-      return;
-    }
     const uid = targetUser.id || targetUser._id || targetUser.name || targetUser.displayName;
+    setSentMap((prev) => ({ ...prev, [uid]: true }));
     if (onSendFriendRequest) {
-      const requestSent = await onSendFriendRequest(targetUser);
-      if (requestSent === false) return;
+      const requestSent = await onSendFriendRequest({ ...targetUser, isPracticeCall: true });
+      if (requestSent === false) {
+        setSentMap((prev) => {
+          const next = { ...prev };
+          delete next[uid];
+          return next;
+        });
+        return;
+      }
     } else {
       Alert.alert('Friend Request Sent! 🤝', `Your friend request has been sent to ${targetUser.name || 'Co-learner'}.`);
     }
-    setSentMap((prev) => ({ ...prev, [uid]: true }));
   };
 
   const userName = currentUser?.displayName || currentUser?.name || 'Prateek';
@@ -304,69 +291,71 @@ export default function CallTabScreen({
 
   return (
     <View style={styles.screenContainer}>
-      {/* ================= HEADER (MATCHING SCREENSHOT 3, 4, 5) ================= */}
-      <View style={styles.topHeader}>
-        {/* Left: User Avatar + Overlapping Menu Badge */}
-        <View style={styles.userProfileWrapper}>
-          <Image source={{ uri: userAvatar }} style={styles.userAvatarImg} />
-          <TouchableOpacity
-            style={styles.menuBadgeCircle}
-            activeOpacity={0.8}
-            onPress={onBack}
-            accessibilityRole="button"
-            accessibilityLabel="Menu"
-          >
-            <Ionicons name="menu" size={13} color="#6366F1" />
-          </TouchableOpacity>
+      {/* ================= OPTIONAL INTERNAL HEADER (SUPPRESSED WHEN TopBar IS RENDERED BY App.js) ================= */}
+      {!hideTopHeader && (
+        <View style={styles.topHeader}>
+          {/* Left: User Avatar + Overlapping Menu Badge */}
+          <View style={styles.userProfileWrapper}>
+            <Image source={{ uri: userAvatar }} style={styles.userAvatarImg} />
+            <TouchableOpacity
+              style={styles.menuBadgeCircle}
+              activeOpacity={0.8}
+              onPress={onBack}
+              accessibilityRole="button"
+              accessibilityLabel="Menu"
+            >
+              <Ionicons name="menu" size={13} color="#6366F1" />
+            </TouchableOpacity>
+          </View>
+
+          {/* Right action group: Get Pro, Leaderboard, Streak */}
+          <View style={styles.headerRightActions}>
+            <TouchableOpacity
+              onPress={onPressUpgrade}
+              style={styles.getProBtn}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Get Pro"
+            >
+              <Text style={styles.getProCrown}>👑</Text>
+              <Text style={styles.getProText}>Get Pro</Text>
+            </TouchableOpacity>
+
+            {/* Leaderboard Podium Icon */}
+            <TouchableOpacity
+              onPress={onPressLeaderboard}
+              style={styles.leaderboardBtn}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Leaderboard"
+            >
+              <View style={styles.podiumIconRow}>
+                <View style={[styles.podiumCol, styles.podiumCol2]}>
+                  <Text style={styles.podiumNum}>2</Text>
+                </View>
+                <View style={[styles.podiumCol, styles.podiumCol1]}>
+                  <Text style={styles.podiumNum}>1</Text>
+                </View>
+                <View style={[styles.podiumCol, styles.podiumCol3]}>
+                  <Text style={styles.podiumNum}>3</Text>
+                </View>
+              </View>
+            </TouchableOpacity>
+
+            {/* Daily Streak Flame */}
+            <TouchableOpacity
+              onPress={onPressStreak}
+              style={styles.streakBadge}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={`Streak ${streakCount}`}
+            >
+              <Text style={styles.streakFlame}>🔥</Text>
+              <Text style={styles.streakNumber}>{streakCount}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-
-        {/* Right action group: Get Pro, Leaderboard, Streak */}
-        <View style={styles.headerRightActions}>
-          <TouchableOpacity
-            onPress={onPressUpgrade}
-            style={styles.getProBtn}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Get Pro"
-          >
-            <Text style={styles.getProCrown}>👑</Text>
-            <Text style={styles.getProText}>Get Pro</Text>
-          </TouchableOpacity>
-
-          {/* Leaderboard Podium Icon */}
-          <TouchableOpacity
-            onPress={onPressLeaderboard}
-            style={styles.leaderboardBtn}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Leaderboard"
-          >
-            <View style={styles.podiumIconRow}>
-              <View style={[styles.podiumCol, styles.podiumCol2]}>
-                <Text style={styles.podiumNum}>2</Text>
-              </View>
-              <View style={[styles.podiumCol, styles.podiumCol1]}>
-                <Text style={styles.podiumNum}>1</Text>
-              </View>
-              <View style={[styles.podiumCol, styles.podiumCol3]}>
-                <Text style={styles.podiumNum}>3</Text>
-              </View>
-            </View>
-          </TouchableOpacity>
-
-          {/* Daily Streak Flame */}
-          <TouchableOpacity
-            onPress={onPressStreak}
-            style={styles.streakBadge}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel={`Streak ${streakCount}`}
-          >
-            <Text style={styles.streakFlame}>🔥</Text>
-            <Text style={styles.streakNumber}>{streakCount}</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      )}
 
       {/* ================= 3 TOP TABS: Practice | Friends 🔴 | Progress ================= */}
       <View style={styles.topTabBar}>
@@ -434,7 +423,8 @@ export default function CallTabScreen({
             {practiceHistory && practiceHistory.length > 0 && (
               <View style={{ marginBottom: 20 }}>
                 {practiceHistory.map((item) => {
-                  const isSent = Boolean(sentMap[item.partnerId]);
+                  const isFriend = uniqueFriends.some((f) => String(f.id || f._id || f.name) === String(item.partnerId));
+                  const isSent = Boolean(sentMap[item.partnerId] || uniqueSentRequests.some((r) => String(r.to?.id || r.to?._id || r.to?.name) === String(item.partnerId)));
                   return (
                     <View key={item.id} style={styles.callerHistoryRow}>
                       {/* Left: Memoji Avatar with Pro Crown */}
@@ -466,7 +456,12 @@ export default function CallTabScreen({
 
                       {/* Right: Respond / Add Friend Action Button */}
                       <View style={styles.callerActionBox}>
-                        {item.isIncoming ? (
+                        {isFriend ? (
+                          <View style={styles.friendBadgeHistory}>
+                            <Ionicons name="checkmark-circle" size={14} color="#166534" style={{ marginRight: 4 }} />
+                            <Text style={styles.friendBadgeHistoryText}>Friends</Text>
+                          </View>
+                        ) : item.isIncoming ? (
                           <TouchableOpacity
                             onPress={handleStartTalk}
                             style={styles.respondBtn}
@@ -482,7 +477,7 @@ export default function CallTabScreen({
                             activeOpacity={0.85}
                           >
                             <Text style={[styles.addFriendHistoryBtnText, isSent && { color: '#FFFFFF' }]}>
-                              {isSent ? 'Sent' : 'Add Friend'}
+                              {isSent ? 'Request sent' : 'Add Friend'}
                             </Text>
                           </TouchableOpacity>
                         )}
@@ -507,7 +502,7 @@ export default function CallTabScreen({
                 </View>
               ))}
             </View>
-            <View style={{ height: bottomCardMinimized ? 100 : 280 }} />
+            <View style={{ height: bottomCardMinimized ? 80 : 200 }} />
           </ScrollView>
 
           {/* ================= BOTTOM ACTION SHEET CARD ================= */}
@@ -605,72 +600,13 @@ export default function CallTabScreen({
                 </View>
               )}
 
-            {/* Gender Selector Label */}
-            <Text style={styles.selectGenderLabel}>Select Co-learner's gender</Text>
-
-            {/* 3 Gender Pill Buttons: Male 👑 | Female 👑 | Any */}
-            <View style={styles.genderPillsRow}>
-              <TouchableOpacity
-                onPress={() => handleSelectGender('male')}
-                style={[
-                  styles.genderPill,
-                  selectedGender === 'male' && styles.genderPillActive,
-                ]}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[
-                    styles.genderPillText,
-                    selectedGender === 'male' && styles.genderPillTextActive,
-                  ]}
-                >
-                  Male 👑
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => handleSelectGender('female')}
-                style={[
-                  styles.genderPill,
-                  selectedGender === 'female' && styles.genderPillActive,
-                ]}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[
-                    styles.genderPillText,
-                    selectedGender === 'female' && styles.genderPillTextActive,
-                  ]}
-                >
-                  Female 👑
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => handleSelectGender('any')}
-                style={[
-                  styles.genderPill,
-                  selectedGender === 'any' && styles.genderPillActive,
-                ]}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[
-                    styles.genderPillText,
-                    selectedGender === 'any' && styles.genderPillTextActive,
-                  ]}
-                >
-                  Any
-                </Text>
-              </TouchableOpacity>
-            </View>
             {/* Start a random speaking call */}
             <TouchableOpacity
               onPress={handleStartTalk}
               disabled={isMatching || dailyLimitReached}
               style={[
                 styles.startCallBtn,
-                (isMatching || dailyLimitReached) && { opacity: 0.7 },
+                (isMatching || dailyLimitReached) && { opacity: 0.8 },
               ]}
               activeOpacity={0.88}
               accessibilityRole="button"
@@ -678,7 +614,11 @@ export default function CallTabScreen({
             >
               <Ionicons name="call" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
               <Text style={styles.startCallBtnText}>
-                {dailyLimitReached ? 'Daily limit reached' : isMatching ? 'Finding an available learner…' : 'Connect to a learner'}
+                {dailyLimitReached
+                  ? 'Daily limit reached'
+                  : isMatching
+                    ? (matchingStatus === 'connecting' ? 'Connecting…' : 'Searching for a learner…')
+                    : 'Connect to a learner'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -746,43 +686,6 @@ export default function CallTabScreen({
                     <Text style={styles.friendReqBadgeCount}>
                       {uniquePendingRequests.length}
                     </Text>
-                    {pendingFriendRemoval === String(f.id || f._id || f.name || '') ? (
-                      <View style={styles.removeFriendConfirm}>
-                        <Text style={styles.removeFriendConfirmText}>Remove friend?</Text>
-                        <TouchableOpacity
-                          onPress={() => setPendingFriendRemoval(null)}
-                          style={styles.removeFriendCancelBtn}
-                          activeOpacity={0.8}
-                          accessibilityRole="button"
-                          accessibilityLabel="Cancel removing friend"
-                        >
-                          <Text style={styles.removeFriendCancelText}>Cancel</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => {
-                            setPendingFriendRemoval(null);
-                            onRemoveFriend && onRemoveFriend(f);
-                          }}
-                          style={styles.removeFriendConfirmBtn}
-                          activeOpacity={0.8}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Confirm removing ${f.name || 'friend'}`}
-                        >
-                          <Text style={styles.removeFriendConfirmBtnText}>Remove</Text>
-                        </TouchableOpacity>
-                      </View>
-                    ) : (
-                      <TouchableOpacity
-                        onPress={() => confirmRemoveFriend(f)}
-                        style={styles.removeFriendAction}
-                        activeOpacity={0.8}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${f.name || 'friend'} from friends`}
-                      >
-                        <Ionicons name="person-remove-outline" size={13} color="#B91C1C" />
-                        <Text style={styles.removeFriendActionText}>Remove friend</Text>
-                      </TouchableOpacity>
-                    )}
                   </View>
                 )}
               </View>
@@ -832,37 +735,103 @@ export default function CallTabScreen({
                   </Text>
                 </View>
               ) : (
-                displayFriends.map((f) => (
-                  <View key={f.id || f.name} style={styles.onlineFriendRow}>
-                    <View style={styles.friendAvatarWrapper}>
-                      <Image
-                        source={{
-                          uri:
-                            f.profilePhotoUrl ||
-                            `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(f.name)}`,
-                        }}
-                        style={styles.friendAvatarImg}
-                      />
-                      {f.isPro && (
-                        <View style={styles.friendProCrown}>
-                          <Text style={{ fontSize: 10 }}>👑</Text>
+                displayFriends.map((f) => {
+                  const friendKey = String(f.id || f._id || f.name || '');
+                  const isRemovingThisFriend = pendingFriendRemoval === friendKey;
+                  return (
+                    <View key={friendKey || Math.random()} style={styles.onlineFriendRow}>
+                      <View style={styles.friendAvatarWrapper}>
+                        <Image
+                          source={{
+                            uri:
+                              f.profilePhotoUrl ||
+                              f.avatarUrl ||
+                              `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(f.displayName || f.name || 'Friend')}`,
+                          }}
+                          style={styles.friendAvatarImg}
+                        />
+                        {f.isPro && (
+                          <View style={styles.friendProCrown}>
+                            <Text style={{ fontSize: 10 }}>👑</Text>
+                          </View>
+                        )}
+                      </View>
+                      <View style={styles.friendNameCol}>
+                        <Text style={styles.friendNameText}>{f.displayName || f.name}</Text>
+                        <Text style={styles.friendOnlineSubText}>Online · Available to practice</Text>
+                      </View>
+
+                      {isRemovingThisFriend ? (
+                        <View style={styles.removeFriendConfirm}>
+                          <Text style={styles.removeFriendConfirmText}>Remove?</Text>
+                          <TouchableOpacity
+                            onPress={() => setPendingFriendRemoval(null)}
+                            style={styles.removeFriendCancelBtn}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.removeFriendCancelText}>Cancel</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setPendingFriendRemoval(null);
+                              onRemoveFriend && onRemoveFriend(f);
+                            }}
+                            style={styles.removeFriendConfirmBtn}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.removeFriendConfirmBtnText}>Remove</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <View style={styles.friendActionsGroup}>
+                          {/* Chat */}
+                          <TouchableOpacity
+                            onPress={() => onDirectChat && onDirectChat(f)}
+                            style={styles.friendChatBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Chat with ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="chatbubble-ellipses" size={17} color="#6366F1" />
+                          </TouchableOpacity>
+
+                          {/* Direct Voice Call */}
+                          <TouchableOpacity
+                            onPress={() => onDirectCall && onDirectCall(f)}
+                            style={styles.greenOutlineCallBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Call ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="call" size={17} color="#16A34A" />
+                          </TouchableOpacity>
+
+                          {/* Direct Video Call */}
+                          <TouchableOpacity
+                            onPress={() => onDirectVideoCall && onDirectVideoCall(f)}
+                            style={styles.friendVideoCallBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Video call ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="videocam" size={17} color="#7C3AED" />
+                          </TouchableOpacity>
+
+                          {/* Remove Friend */}
+                          <TouchableOpacity
+                            onPress={() => confirmRemoveFriend(f)}
+                            style={styles.friendTrashBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Remove ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="trash-outline" size={16} color="#94A3B8" />
+                          </TouchableOpacity>
                         </View>
                       )}
                     </View>
-                    <View style={styles.friendNameCol}>
-                      <Text style={styles.friendNameText}>{f.name}</Text>
-                    </View>
-                    <TouchableOpacity
-                      onPress={() => onDirectCall && onDirectCall(f)}
-                      style={styles.greenOutlineCallBtn}
-                      activeOpacity={0.75}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Call ${f.name}`}
-                    >
-                      <Ionicons name="call" size={22} color="#16A34A" />
-                    </TouchableOpacity>
-                  </View>
-                ))
+                  );
+                })
               )}
             </View>
           )}
@@ -1160,10 +1129,16 @@ export default function CallTabScreen({
         <View style={styles.matchingOverlay}>
           <View style={styles.matchingTopArea}>
             <Text style={styles.matchingTitle}>
-              Finding a <Text style={styles.matchingTitlePurple}>Random</Text> Co-learner
+              {matchingStatus === 'connecting' ? (
+                <>Connecting with <Text style={styles.matchingTitlePurple}>Co-learner</Text>…</>
+              ) : (
+                <>Searching for a <Text style={styles.matchingTitlePurple}>Learner</Text>…</>
+              )}
             </Text>
             <Text style={styles.matchingSub}>
-              Matching you with an active learner for English speaking practice...
+              {matchingStatus === 'connecting'
+                ? 'Match found! Starting your practice voice session now…'
+                : 'Matching you with an active learner for English speaking practice...'}
             </Text>
           </View>
 
@@ -1180,8 +1155,10 @@ export default function CallTabScreen({
             onPress={onCancelMatch}
             style={styles.cancelSearchBtn}
             activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel"
           >
-            <Text style={styles.cancelSearchBtnText}>Cancel Search</Text>
+            <Text style={styles.cancelSearchBtnText}>Cancel</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -1362,6 +1339,11 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     fontWeight: '600',
   },
+  practiceContentScroll: {
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 220,
+  },
   practiceHistoryScroll: {
     paddingHorizontal: 16,
     paddingTop: 8,
@@ -1443,6 +1425,19 @@ const styles = StyleSheet.create({
   addFriendHistoryBtnText: {
     color: '#FFFFFF',
     fontSize: 13.5,
+    fontWeight: '700',
+  },
+  friendBadgeHistory: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  friendBadgeHistoryText: {
+    color: '#166534',
+    fontSize: 12.5,
     fontWeight: '700',
   },
   guidelineItemTitle: {
@@ -1559,39 +1554,16 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#64748B',
   },
-  selectGenderLabel: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#1E293B',
-    marginBottom: 10,
-  },
-  genderPillsRow: {
+  connectedCallsRow: {
     flexDirection: 'row',
-    gap: 10,
-    marginBottom: 16,
-  },
-  genderPill: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingVertical: 10,
-    borderRadius: 14,
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 12,
   },
-  genderPillActive: {
-    backgroundColor: '#EEF0FF',
-    borderColor: '#C7D2FE',
-  },
-  genderPillText: {
-    fontSize: 13.5,
-    fontWeight: '600',
+  connectedCallsText: {
+    fontSize: 13,
     color: '#64748B',
-  },
-  genderPillTextActive: {
-    color: '#4F46E5',
-    fontWeight: '800',
+    fontWeight: '500',
   },
   tryCallBtn: {
     flexDirection: 'row',
@@ -1771,13 +1743,51 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#1E293B',
   },
+  friendOnlineSubText: {
+    fontSize: 11.5,
+    color: '#10B981',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  friendActionsGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  friendChatBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: '#6366F1',
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   greenOutlineCallBtn: {
-    width: 50,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1.5,
     borderColor: '#16A34A',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#F0FDF4',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  friendVideoCallBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: '#7C3AED',
+    backgroundColor: '#F5F3FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  friendTrashBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },

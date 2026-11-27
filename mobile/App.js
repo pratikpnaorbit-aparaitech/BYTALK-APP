@@ -1014,6 +1014,8 @@ function App() {
   const [callProgressStats, setCallProgressStats] = useState(null);
   const [callProgressError, setCallProgressError] = useState('');
   const [isMatchingCall, setIsMatchingCall] = useState(false);
+  const [matchingStatus, setMatchingStatus] = useState('searching');
+  const isMatchingCallRef = useRef(false);
   const [showEarlyDisconnectModal, setShowEarlyDisconnectModal] = useState(false);
   const [disconnectReason, setDisconnectReason] = useState('');
   const [audioQualityRating, setAudioQualityRating] = useState(5);
@@ -1063,13 +1065,20 @@ function App() {
   };
 
   const handleStartRandomMatch = async () => {
-    if (!isPaidSubscriber()) {
-      setSubscriptionError('An active subscription is required to call other co-learners.');
+    // Prevent repeated taps from creating duplicate searches or calls
+    if (isMatchingCall || isMatchingCallRef.current || callRef.current || isCalling || call) {
+      return;
+    }
+
+    if (!isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
+      setSubscriptionError('Daily free voice calling limit reached. Upgrade to PRO to continue.');
       await openSubscription();
       return;
     }
 
+    setMatchingStatus('searching');
     setIsMatchingCall(true);
+    isMatchingCallRef.current = true;
 
     // 35s search timeout: if no partner found, allow retry or cancel
     if (matchingTimeoutRef.current) {
@@ -1078,6 +1087,8 @@ function App() {
     matchingTimeoutRef.current = setTimeout(() => {
       matchingTimeoutRef.current = null;
       setIsMatchingCall(false);
+      isMatchingCallRef.current = false;
+      setMatchingStatus('searching');
       if (socketRef.current?.connected) {
         socketRef.current.emit('practice:cancel', () => {});
       }
@@ -1085,7 +1096,7 @@ function App() {
       const msg = 'No co-learners are currently searching. Would you like to retry search or browse active learners in Discover?';
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         if (window.confirm(`${title}\n\n${msg}\n\nClick OK to retry search, or Cancel.`)) {
-          handleStartRandomMatch(filters);
+          handleStartRandomMatch();
         }
       } else {
         Alert.alert(
@@ -1093,7 +1104,7 @@ function App() {
           msg,
           [
             { text: 'Cancel', style: 'cancel' },
-            { text: 'Retry Search', onPress: () => handleStartRandomMatch(filters) },
+            { text: 'Retry Search', onPress: () => handleStartRandomMatch() },
             { text: 'Browse Discover', onPress: () => { setActiveBottomTab('discover'); setScreen('discover'); } },
           ]
         );
@@ -1103,13 +1114,15 @@ function App() {
     // If realtime socket is connected, enter the practice matching queue
     if (socketRef.current?.connected) {
       ringtoneManager.stopRinging();
-      socketRef.current.emit('practice:find_partner', { preferredGender: filters.gender || 'all' }, (ack) => {
+      socketRef.current.emit('practice:find_partner', {}, (ack) => {
         if (ack?.error) {
           if (matchingTimeoutRef.current) {
             clearTimeout(matchingTimeoutRef.current);
             matchingTimeoutRef.current = null;
           }
           setIsMatchingCall(false);
+          isMatchingCallRef.current = false;
+          setMatchingStatus('searching');
           Alert.alert('Matching Notice', ack.error);
         }
       });
@@ -1122,6 +1135,8 @@ function App() {
       const onlineRes = await request(`practice/random-online${queryParams}`);
       if (!onlineRes?.ok || !onlineRes.user || onlineRes.user.id?.startsWith('partner_')) {
         setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
+        setMatchingStatus('searching');
         Alert.alert(
           'No Available Learner',
           onlineRes?.message || 'There are no subscribed co-learners online and available right now.'
@@ -1136,13 +1151,17 @@ function App() {
         ...(recentPartnerHistoryRef.current || []).filter((id) => id !== chosenPartner.id),
       ].slice(0, 10);
 
+      setMatchingStatus('connecting');
       setTimeout(() => {
         setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
         startCall(chosenPartner, 'audio', { isPracticeCall: true });
       }, 500);
     } catch (err) {
       console.warn('[BYTALK matching error]', err);
       setIsMatchingCall(false);
+      isMatchingCallRef.current = false;
+      setMatchingStatus('searching');
       Alert.alert(
         'Connection Notice',
         'Could not search for online co-learners right now. Please check your connection and try again.'
@@ -1158,6 +1177,8 @@ function App() {
     socketRef.current?.emit('practice:cancel');
     practiceMatchRef.current = null;
     setIsMatchingCall(false);
+    isMatchingCallRef.current = false;
+    setMatchingStatus('searching');
     ringtoneManager.stopRinging();
   };
   const [sessionChecking, setSessionChecking] = useState(true);
@@ -1560,8 +1581,15 @@ function App() {
       return true;
     }
 
-    // Requirement: Only users with an active paid subscription can send friend requests (expired subscriptions cannot)
-    if (!isPaidSubscriber()) {
+    const isPracticeCallRequest = Boolean(
+      (typeof targetUser === 'object' && targetUser.isPracticeCall) ||
+      callRef.current?.isPracticeCall ||
+      callCompletion?.isPracticeCall ||
+      practiceMatchRef.current
+    );
+
+    // Requirement: Non-subscribers can send friend requests during or after practice calls; other unsolicited requests require PRO
+    if (!isPaidSubscriber() && !isPracticeCallRequest) {
       Alert.alert(
         'Subscribe to continue',
         'An active BYTALK PRO subscription is required to send friend requests. Please subscribe to continue.',
@@ -1600,7 +1628,11 @@ function App() {
 
       const res = await request('friends/request', {
         method: 'POST',
-        body: { targetUserId: String(targetId || targetName), targetName: String(targetName) },
+        body: {
+          targetUserId: String(targetId || targetName),
+          targetName: String(targetName),
+          isPracticeCall: isPracticeCallRequest,
+        },
       });
       await loadFriends();
 
@@ -2973,7 +3005,7 @@ function App() {
               console.log('[BYTALK practice] auto-accepting practice call');
               acceptCall({ incomingCallId: incoming.callId, incomingType: incoming.type || 'audio' });
             }
-          }, 8000);
+          }, 500);
         }
       });
       socket.on('call:accepted', ({ callId }) => {
@@ -3041,11 +3073,13 @@ function App() {
       });
       socket.on('practice:matched', ({ matchId, role, partner }) => {
         console.log('[BYTALK socket] practice:matched received', { matchId, role, partner });
+        setMatchingStatus('connecting');
         if (matchingTimeoutRef.current) {
           clearTimeout(matchingTimeoutRef.current);
           matchingTimeoutRef.current = null;
         }
         setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
         ringtoneManager.stopRinging();
         practiceMatchRef.current = matchId;
 
@@ -4670,6 +4704,8 @@ function App() {
             <CallTabScreen
               onStartRandomMatch={handleStartRandomMatch}
               isMatching={isMatchingCall}
+              matchingStatus={matchingStatus}
+              hideTopHeader={true}
               isSubscribed={isPaidSubscriber()}
               freeTrialSecondsRemaining={getFreeTrialSecondsRemaining()}
               dailyFreeSecondsLimit={FREE_TRIAL_TOTAL_SECONDS}
