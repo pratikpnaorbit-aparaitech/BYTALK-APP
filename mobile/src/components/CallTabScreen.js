@@ -31,7 +31,6 @@ export default function CallTabScreen({
   onStartRandomMatch,
   isMatching = false,
   isSubscribed = false,
-  preferredCallGender = 'any',
   freeTrialSecondsRemaining = 600,
   dailyFreeSecondsLimit = 600,
   connectedCallsCount = 0,
@@ -223,15 +222,10 @@ export default function CallTabScreen({
     }
     setSelectedGender(gender);
   };
-
   const handleStartTalk = () => {
     if (!isSubscribed && freeTrialSecondsRemaining <= 0) return;
     if (onStartRandomMatch) {
-      onStartRandomMatch({
-        gender: isSubscribed ? (selectedGender === 'any' ? 'all' : selectedGender) : 'all',
-        level: 'beginner',
-        region: 'all',
-      });
+      onStartRandomMatch();
     }
   };
 
@@ -539,9 +533,10 @@ export default function CallTabScreen({
             </View>
           ) : (
             <View style={styles.bottomCardSheet}>
+              {/* Header: Practice free calling for 10 minutes everyday + (i) info icon */}
               <View style={styles.freeCallingHeaderRow}>
                 <Text style={styles.freeCallingTitle}>
-                  Daily free voice limit: 10 minutes
+                  Practice free calling for 10 minutes everyday
                 </Text>
                 <View style={styles.bottomCardHeaderActions}>
                   <TouchableOpacity
@@ -610,85 +605,84 @@ export default function CallTabScreen({
                 </View>
               )}
 
-              {/* Gender Selector Label */}
-              <Text style={styles.selectGenderLabel}>Select Co-learner's gender</Text>
+            {/* Gender Selector Label */}
+            <Text style={styles.selectGenderLabel}>Select Co-learner's gender</Text>
 
-              {/* 3 Gender Pill Buttons: Male 👑 | Female 👑 | Any */}
-              <View style={styles.genderPillsRow}>
-                <TouchableOpacity
-                  onPress={() => handleSelectGender('male')}
-                  style={[
-                    styles.genderPill,
-                    selectedGender === 'male' && styles.genderPillActive,
-                  ]}
-                  activeOpacity={0.8}
-                >
-                  <Text
-                    style={[
-                      styles.genderPillText,
-                      selectedGender === 'male' && styles.genderPillTextActive,
-                    ]}
-                  >
-                    Male 👑
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  onPress={() => handleSelectGender('female')}
-                  style={[
-                    styles.genderPill,
-                    selectedGender === 'female' && styles.genderPillActive,
-                  ]}
-                  activeOpacity={0.8}
-                >
-                  <Text
-                    style={[
-                      styles.genderPillText,
-                      selectedGender === 'female' && styles.genderPillTextActive,
-                    ]}
-                  >
-                    Female 👑
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  onPress={() => handleSelectGender('any')}
-                  style={[
-                    styles.genderPill,
-                    selectedGender === 'any' && styles.genderPillActive,
-                  ]}
-                  activeOpacity={0.8}
-                >
-                  <Text
-                    style={[
-                      styles.genderPillText,
-                      selectedGender === 'any' && styles.genderPillTextActive,
-                    ]}
-                  >
-                    Any
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Start a random speaking call */}
+            {/* 3 Gender Pill Buttons: Male 👑 | Female 👑 | Any */}
+            <View style={styles.genderPillsRow}>
               <TouchableOpacity
-                onPress={handleStartTalk}
-                disabled={isMatching || dailyLimitReached}
+                onPress={() => handleSelectGender('male')}
                 style={[
-                  styles.startCallBtn,
-                  (isMatching || dailyLimitReached) && { opacity: 0.7 },
+                  styles.genderPill,
+                  selectedGender === 'male' && styles.genderPillActive,
                 ]}
-                activeOpacity={0.88}
-                accessibilityRole="button"
-                accessibilityLabel={dailyLimitReached ? 'Daily limit reached' : 'Connect to a learner'}
+                activeOpacity={0.8}
               >
-                <Ionicons name="call" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-                <Text style={styles.startCallBtnText}>
-                  {dailyLimitReached ? 'Daily limit reached' : isMatching ? 'Connecting...' : 'Connect to a learner'}
+                <Text
+                  style={[
+                    styles.genderPillText,
+                    selectedGender === 'male' && styles.genderPillTextActive,
+                  ]}
+                >
+                  Male 👑
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => handleSelectGender('female')}
+                style={[
+                  styles.genderPill,
+                  selectedGender === 'female' && styles.genderPillActive,
+                ]}
+                activeOpacity={0.8}
+              >
+                <Text
+                  style={[
+                    styles.genderPillText,
+                    selectedGender === 'female' && styles.genderPillTextActive,
+                  ]}
+                >
+                  Female 👑
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => handleSelectGender('any')}
+                style={[
+                  styles.genderPill,
+                  selectedGender === 'any' && styles.genderPillActive,
+                ]}
+                activeOpacity={0.8}
+              >
+                <Text
+                  style={[
+                    styles.genderPillText,
+                    selectedGender === 'any' && styles.genderPillTextActive,
+                  ]}
+                >
+                  Any
                 </Text>
               </TouchableOpacity>
             </View>
-          )}
+            {/* Start a random speaking call */}
+            <TouchableOpacity
+              onPress={handleStartTalk}
+              disabled={isMatching || dailyLimitReached}
+              style={[
+                styles.startCallBtn,
+                (isMatching || dailyLimitReached) && { opacity: 0.7 },
+              ]}
+              activeOpacity={0.88}
+              accessibilityRole="button"
+              accessibilityLabel={dailyLimitReached ? 'Daily limit reached' : 'Connect to a learner'}
+            >
+              <Ionicons name="call" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+              <Text style={styles.startCallBtnText}>
+                {dailyLimitReached ? 'Daily limit reached' : isMatching ? 'Finding an available learner…' : 'Connect to a learner'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
         </View>
       )}
 
@@ -1565,42 +1559,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#64748B',
   },
-  connectedCallsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 9,
-  },
-  connectedCallsText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  dailyLimitReachedMessage: {
-    marginTop: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 8,
-    backgroundColor: '#FEF2F2',
-  },
-  dailyLimitReachedText: {
-    color: '#B91C1C',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  upgradeAfterLimitButton: {
-    alignSelf: 'flex-start',
-    marginTop: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 10,
-    backgroundColor: '#4F46E5',
-  },
-  upgradeAfterLimitText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '800',
-  },
   selectGenderLabel: {
     fontSize: 13.5,
     fontWeight: '700',
@@ -1634,6 +1592,19 @@ const styles = StyleSheet.create({
   genderPillTextActive: {
     color: '#4F46E5',
     fontWeight: '800',
+  },
+  tryCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#5B50E6',
+    paddingVertical: 14,
+    borderRadius: 16,
+    elevation: 3,
+    shadowColor: '#5B50E6',
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
   },
   startCallBtn: {
     flexDirection: 'row',

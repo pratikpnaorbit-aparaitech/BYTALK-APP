@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canUseAudio, canUseVideo, canStartSubscribedCall, entitlementPayload, activeSubscription } from '../src/subscriptions.js';
+import {
+  canUseAudio,
+  canUseVideo,
+  canStartSubscribedCall,
+  entitlementPayload,
+  activeSubscription,
+  getFreeTrialSecondsRemaining,
+  dayKey,
+  FREE_TRIAL_RESET_DELAY_MS,
+} from '../src/subscriptions.js';
 
 const today = new Date().toISOString().slice(0, 10);
 

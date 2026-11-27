@@ -2,10 +2,10 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
+  Image,
   TouchableOpacity,
   ScrollView,
   RefreshControl,
-  Image,
   StyleSheet,
   Dimensions,
   Platform,
@@ -382,7 +382,7 @@ function CardIllustration({ type, color, icon, imageUrl }) {
   }
 }
 
-export default function AryaHomeScreen({
+export default function HomeScreen({
   user,
   onSelectTopic,
   onPressGetPro,
@@ -391,9 +391,11 @@ export default function AryaHomeScreen({
   freeCreditsRemaining = 5,
   request,
   socket,
+  apiBaseUrl = '',
 }) {
   const [publishedSections, setPublishedSections] = useState(null);
   const [selectedTopic, setSelectedTopic] = useState(null);
+  const [selectedSectionId, setSelectedSectionId] = useState(null);
   const [dynamicCards, setDynamicCards] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -406,7 +408,7 @@ export default function AryaHomeScreen({
         }
       }
     } catch (e) {
-      console.log('[AryaHomeScreen] fetchCards notice:', e.message);
+      console.log('[HomeScreen] fetchCards notice:', e.message);
     }
   };
 
@@ -463,37 +465,31 @@ export default function AryaHomeScreen({
 
   useEffect(() => {
     let cancelled = false;
+    let loading = false;
     if (!request) return undefined;
-    request('home-content')
-      .then((content) => {
+
+    const loadPublishedSections = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const content = await request('home-content');
         if (!cancelled && Array.isArray(content.sections)) setPublishedSections(content.sections);
-      })
-      .catch((error) => {
-        console.warn('[Home content] Could not load published sections:', error.message);
-      });
+      } catch (error) {
+        if (!cancelled) console.warn('[Home content] Could not load published sections:', error.message);
+      } finally {
+        loading = false;
+      }
+    };
+
+    loadPublishedSections();
+    const refreshTimer = setInterval(loadPublishedSections, 10000);
     return () => {
       cancelled = true;
+      clearInterval(refreshTimer);
     };
   }, [request]);
 
   const format2 = (n) => String(n).padStart(2, '0');
-  const topics = React.useMemo(() => {
-    if (dynamicCards && dynamicCards.length > 0) {
-      const filtered = dynamicCards.filter((c) => {
-        if (c.published === false) return false;
-        if (activeCategory === 'General') {
-          return !c.category || c.category.toLowerCase() !== 'interview';
-        } else {
-          return c.category && c.category.toLowerCase() === 'interview';
-        }
-      });
-      if (filtered.length > 0) {
-        return filtered.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-      }
-    }
-    return activeCategory === 'General' ? GENERAL_TOPICS : INTERVIEW_TOPICS;
-  }, [dynamicCards, activeCategory]);
-
   const handlePressCard = (topic) => {
     const isLocked = Boolean(topic.isLocked || topic.isPremium);
     if (isLocked && !isPro) {
@@ -509,6 +505,37 @@ export default function AryaHomeScreen({
     }
     setSelectedTopic(topic);
   };
+
+  const sections = React.useMemo(() => {
+    if (dynamicCards && dynamicCards.length > 0) {
+      const active = dynamicCards.filter((c) => c.published !== false);
+      if (active.length > 0) {
+        return [{ id: 'dynamic-cards', title: 'General', topics: active.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)) }];
+      }
+    }
+    return publishedSections || [
+      { id: 'general', title: 'General', topics: GENERAL_TOPICS },
+      { id: 'interview', title: 'Interview', topics: INTERVIEW_TOPICS },
+    ];
+  }, [dynamicCards, publishedSections]);
+
+  const displaySections = React.useMemo(() => {
+    const topicsByCategory = new Map();
+    sections.forEach((section) => {
+      (section.topics || []).forEach((topic) => {
+        const title = topic.category || section.title || 'General';
+        if (!topicsByCategory.has(title)) topicsByCategory.set(title, []);
+        topicsByCategory.get(title).push(topic);
+      });
+    });
+    return Array.from(topicsByCategory, ([title, sectionTopics]) => ({
+      id: `${title.toLowerCase().replace(/\s+/g, '-')}`,
+      title,
+      topics: sectionTopics,
+    }));
+  }, [sections]);
+
+  const activeSection = displaySections.find((section) => section.id === selectedSectionId) || displaySections[0];
   const selectPracticeMode = (mode) => {
     if (!selectedTopic) return;
     const topic = selectedTopic;
@@ -523,7 +550,7 @@ export default function AryaHomeScreen({
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#8B5CF6"]} />}
       >
-        {/* Top Header with History Button (ARYA AI banner removed) */}
+        {/* Top Header with History Button */}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6 }}>
           <View style={styles.creditBadge}>
             <Ionicons name={isPro ? 'infinite' : 'sparkles'} size={14} color={isPro ? '#047857' : '#7C3AED'} />
@@ -543,53 +570,85 @@ export default function AryaHomeScreen({
           </TouchableOpacity>
         </View>
 
-        {/* 2-Column Cards Grid with Floating Crown Badges */}
-        <View style={styles.cardsGrid}>
-          {topics.map((topic) => {
-            const levelBars = topic.bars || (topic.level === 'Hard' ? 3 : topic.level === 'Medium' ? 2 : 1);
-            return (
-              <TouchableOpacity
-                key={topic.id}
-                onPress={() => handlePressCard(topic)}
-                style={styles.cardItem}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel={`Practice ${topic.title}`}
-              >
-                {/* Crown / Lock Badge floating on top center border */}
-                {Boolean(topic.isLocked || topic.isPremium || activeCategory === 'Interview') && (
-                  <View style={[styles.crownBadgeFloating, topic.isLocked && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
-                    <Text style={styles.crownBadgeEmoji}>{topic.isLocked ? '🔒' : '👑'}</Text>
+        {displaySections.length > 0 && (
+          <View style={styles.sectionTabs} accessibilityRole="tablist">
+            {displaySections.map((section) => {
+              const isSelected = activeSection?.id === section.id;
+              return (
+                <TouchableOpacity
+                  key={section.id}
+                  onPress={() => setSelectedSectionId(section.id)}
+                  style={[styles.sectionTab, isSelected && styles.sectionTabSelected]}
+                  activeOpacity={0.8}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: isSelected }}
+                >
+                  <Text style={[styles.sectionTabText, isSelected && styles.sectionTabTextSelected]}>
+                    {section.title}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
+        {activeSection && (
+          <View style={styles.cardsGrid}>
+            {activeSection.topics.map((topic) => {
+              const levelBars = topic.bars || (topic.level === 'Hard' ? 3 : topic.level === 'Medium' ? 2 : 1);
+              const isLocked = Boolean(topic.isLocked || topic.isPremium || activeSection?.title?.toLowerCase() === 'interview');
+              return (
+                <TouchableOpacity
+                  key={topic.id}
+                  onPress={() => handlePressCard(topic)}
+                  style={styles.cardItem}
+                  activeOpacity={0.85}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Practice ${topic.title}`}
+                >
+                  {/* Crown / Lock Badge floating on top center border */}
+                  {isLocked && (
+                    <View style={[styles.crownBadgeFloating, topic.isLocked && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
+                      <Text style={styles.crownBadgeEmoji}>{topic.isLocked ? '🔒' : '👑'}</Text>
+                    </View>
+                  )}
+
+                  {/* Top Row: Signal Level Bars + Text */}
+                  <View style={styles.cardTopRow}>
+                    <View style={styles.levelSignalContainer}>
+                      <View style={styles.signalBarGroup}>
+                        <View style={[styles.signalBar, levelBars >= 1 && styles.signalBarFilled]} />
+                        <View style={[styles.signalBar, levelBars >= 2 && styles.signalBarFilled]} />
+                        <View style={[styles.signalBar, levelBars >= 3 && styles.signalBarFilled]} />
+                      </View>
+                      <Text style={styles.levelText}>{topic.level}</Text>
+                    </View>
                   </View>
-                )}
 
-              {/* Top Row: Signal Level Bars + Text */}
-              <View style={styles.cardTopRow}>
-                <View style={styles.levelSignalContainer}>
-                  <View style={styles.signalBarGroup}>
-                    <View style={[styles.signalBar, levelBars >= 1 && styles.signalBarFilled]} />
-                    <View style={[styles.signalBar, levelBars >= 2 && styles.signalBarFilled]} />
-                    <View style={[styles.signalBar, levelBars >= 3 && styles.signalBarFilled]} />
+                  {/* Graphic Illustration with soft pastel background pill */}
+                  <View style={[styles.graphicArea, { backgroundColor: topic.bgColor || '#F8FAFC' }]}>
+                    {topic.imageUrl ? (
+                      <Image
+                        source={{ uri: topic.imageUrl.startsWith('http') ? topic.imageUrl : `${apiBaseUrl}${topic.imageUrl}` }}
+                        style={styles.cardUploadedImage}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <CardIllustration type={topic.graphic} color={topic.color} icon={topic.icon} />
+                    )}
                   </View>
-                  <Text style={styles.levelText}>{topic.level}</Text>
-                </View>
-              </View>
 
-              {/* Graphic Illustration with soft pastel background pill */}
-              <View style={[styles.graphicArea, { backgroundColor: topic.bgColor || '#F8FAFC' }]}>
-                <CardIllustration type={topic.graphic} color={topic.color} icon={topic.icon} imageUrl={topic.imageUrl} />
-              </View>
-
-              {/* Card Title Box: Fixed height for uniform alignment */}
-              <View style={styles.cardTitleBox}>
-                <Text style={styles.cardTitleText} numberOfLines={2}>
-                  {topic.title}
-                </Text>
-              </View>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+                  {/* Card Title Box: Fixed height for uniform alignment */}
+                  <View style={styles.cardTitleBox}>
+                    <Text style={styles.cardTitleText} numberOfLines={2}>
+                      {topic.title}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
 
         {/* Bottom padding to leave room for the floating banner */}
         <View style={{ height: 110 }} />
@@ -773,13 +832,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 10,
   },
-  aryaHeaderRow: {
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 10,
   },
-  aryaTitleGroup: {
+  titleGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -835,7 +894,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#38BDF8',
     marginTop: 2,
   },
-  aryaTitleText: {
+  titleText: {
     fontSize: 22,
     fontWeight: '800',
     color: '#1A1D2E',
@@ -972,6 +1031,36 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
+  sectionTabs: {
+    flexDirection: 'row',
+    marginTop: 14,
+    padding: 4,
+    borderRadius: 14,
+    backgroundColor: '#F1F0F8',
+  },
+  sectionTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 11,
+    borderRadius: 11,
+  },
+  sectionTabSelected: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#5843E8',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 5,
+    elevation: 2,
+  },
+  sectionTabText: {
+    color: '#64748B',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  sectionTabTextSelected: {
+    color: '#5B43D6',
+  },
   cardsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1056,6 +1145,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
     marginVertical: 4,
+  },
+  cardUploadedImage: {
+    width: '100%',
+    height: '100%',
   },
   illustrationBox: {
     width: '100%',
