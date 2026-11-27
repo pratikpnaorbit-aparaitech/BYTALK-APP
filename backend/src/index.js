@@ -5763,19 +5763,10 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (!canStartSubscribedCall(callerDoc, calleeDoc)) {
-      const callerHasSubscription = isPaidSubscriber(callerDoc);
-      acknowledge({
-        error: callerHasSubscription
-          ? 'This co-learner needs an active subscription before you can call them.'
-          : 'An active subscription is required to make calls.',
-        code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
-      });
-      return;
-    }
-
     const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
     const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
+    const callerCallId = canonicalCallUserId(callerDoc, userId) || String(callerDoc?._id || userId);
+    const calleeCallId = canonicalCallUserId(calleeDoc, to) || String(calleeDoc?._id || to);
 
     // Check blocks
     if (callerDoc?.blockedUsers?.some((b) => calleeIds.includes(String(b))) || calleeDoc?.blockedUsers?.some((b) => callerIds.includes(String(b)))) {
