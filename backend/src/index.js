@@ -26,6 +26,14 @@ import { generateAiResponse } from './aiService.js';
 import { DEFAULT_HOME_CONTENT, normalizeHomeContent, publishedHomeContent } from './homeContent.js';
 import { decodeHomeCardImage } from './homeCardImages.js';
 
+// Global error handlers to prevent unhandled rejection/exception crash
+process.on('uncaughtException', (err) => {
+  console.error('[BYTALK UncaughtException]', err?.stack || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[BYTALK UnhandledRejection]', reason);
+});
+
 export const DEFAULT_HOMEPAGE_CARDS = [
   {
     id: 'talk_anything',
