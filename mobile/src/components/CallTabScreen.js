@@ -538,7 +538,7 @@ export default function CallTabScreen({
                     onPress={() =>
                       Alert.alert(
                         '10 Minutes Free Everyday! 🎁',
-                        'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited 24/7 speaking practice and exclusive Male/Female filters.'
+                        'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited calling and faster partner matching.'
                       )
                     }
                     style={styles.infoIconBtn}
