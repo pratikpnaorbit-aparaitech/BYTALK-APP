@@ -1,19 +1,61 @@
 import React from 'react';
 import { registerRootComponent } from 'expo';
-import { View, Text, TouchableOpacity, StyleSheet, SafeAreaView, StatusBar } from 'react-native';
-import App from './App';
+import { View, Text, TouchableOpacity, StyleSheet, SafeAreaView, StatusBar, ActivityIndicator } from 'react-native';
 
-// Global error handler to prevent native crash on Android release builds
+let reportGlobalError = null;
+let pendingGlobalError = null;
+
+class AppEntry extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { App: null, error: null };
+  }
+
+  componentDidMount() {
+    reportGlobalError = (error) => this.setState({ error });
+    if (pendingGlobalError) {
+      this.setState({ error: pendingGlobalError });
+      pendingGlobalError = null;
+    }
+    try {
+      this.setState({ App: require('./App').default });
+    } catch (error) {
+      this.setState({ error });
+    }
+  }
+
+  componentWillUnmount() {
+    reportGlobalError = null;
+  }
+
+  render() {
+    if (this.state.error) throw this.state.error;
+    if (!this.state.App) {
+      return (
+        <SafeAreaView style={styles.errorContainer}>
+          <StatusBar barStyle="dark-content" backgroundColor="#FFF7F2" />
+          <ActivityIndicator size="large" color="#FF693D" />
+          <Text style={[styles.message, { marginTop: 16, marginBottom: 0 }]}>Starting BYTALK...</Text>
+        </SafeAreaView>
+      );
+    }
+    const App = this.state.App;
+    return <App {...this.props} />;
+  }
+}
+
 if (typeof global !== 'undefined' && global.ErrorUtils) {
   const originalHandler = global.ErrorUtils.getGlobalHandler();
   global.ErrorUtils.setGlobalHandler((error, isFatal) => {
     console.error('[BYTALK GlobalError]', isFatal ? 'FATAL' : 'NON-FATAL', error?.message || error, error?.stack);
-    if (!isFatal) {
-      return;
+    if (isFatal) {
+      if (reportGlobalError) {
+        reportGlobalError(error);
+      } else {
+        pendingGlobalError = error;
+      }
     }
-    try {
-      if (originalHandler) originalHandler(error, false);
-    } catch {}
+    if (originalHandler) originalHandler(error, false);
   });
 }
 
@@ -53,7 +95,7 @@ class RootErrorBoundary extends React.Component {
         </SafeAreaView>
       );
     }
-    return <App {...this.props} />;
+    return <AppEntry {...this.props} />;
   }
 }
 
