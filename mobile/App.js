@@ -230,15 +230,9 @@ export async function clearSession() {
 }
 
 // Runtime-aware API base URL resolution
-function getApiUrl() {
-  if (
-    Platform.OS === 'web' &&
-    typeof window !== 'undefined' &&
-    ['localhost', '127.0.0.1'].includes(window.location?.hostname)
-  ) {
-    return `http://${window.location.hostname}:4000`;
-  }
+const DEFAULT_API_URL = 'https://bytalk-app.onrender.com';
 
+function getApiUrl() {
   // 1. Explicit environment variable override
   if (process.env.EXPO_PUBLIC_API_URL) {
     const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
@@ -247,12 +241,20 @@ function getApiUrl() {
     console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
   }
 
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1'].includes(window.location?.hostname)
+  ) {
+    return DEFAULT_API_URL;
+  }
+
   // 2. Web browser runtime
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const host = window.location.hostname;
       if (host === 'localhost' || host === '127.0.0.1') {
-        return 'http://localhost:4000';
+        return DEFAULT_API_URL;
       }
       if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
         return `http://${host}:4000`;
@@ -261,7 +263,7 @@ function getApiUrl() {
         return `http://${host}:4000`;
       }
     }
-    return 'http://localhost:4000';
+    return DEFAULT_API_URL;
   }
 
   // 3. Android Emulator / Device
@@ -291,7 +293,7 @@ function getApiUrl() {
     if (metroHost && metroHost !== 'localhost' && metroHost !== '127.0.0.1') {
       return `http://${metroHost}:4000`;
     }
-    return 'http://localhost:4000';
+    return DEFAULT_API_URL;
   }
 
   return 'http://localhost:4000';
