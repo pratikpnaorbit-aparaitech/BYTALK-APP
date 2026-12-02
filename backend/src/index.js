@@ -15,6 +15,7 @@ import { CallHistory } from './models/CallHistory.js';
 import { PracticeSession } from './models/PracticeSession.js';
 import { messageCutoff } from './messageRetention.js';
 import { canonicalCallUserId } from './callIdentity.js';
+import { createIceServers } from './rtcConfig.js';
 import { getOnlineObjectIds } from './onlineUserIds.js';
 import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
@@ -272,6 +273,9 @@ const TURN_URLS = (process.env.TURN_URLS || '').split(',').map((url) => url.trim
 const TURN_SHARED_SECRET = process.env.TURN_SHARED_SECRET || '';
 if (TURN_URLS.length && !TURN_SHARED_SECRET) {
   throw new Error('TURN_SHARED_SECRET is required when TURN_URLS is configured.');
+}
+if (!TURN_URLS.length) {
+  console.warn('TURN_URLS is not configured; calls may fail on restrictive networks.');
 }
 const LIVEKIT_URL = (process.env.LIVEKIT_URL || '').replace(/\/+$/, '');
 const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
@@ -4410,35 +4414,12 @@ app.post('/api/calls/:callId/feedback', requireAuth, async (req, res) => {
 });
 
 app.get('/api/rtc-config', requireAuth, (req, res) => {
-  const iceServers = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
-    { urls: 'stun:openrelay.metered.ca:80' },
-    {
-      urls: 'turn:openrelay.metered.ca:80',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-    {
-      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-      username: 'openrelayproject',
-      credential: 'openrelayproject',
-    },
-  ];
-  if (TURN_URLS.length && TURN_SHARED_SECRET) {
-    const expiresAt = Math.floor(Date.now() / 1000) + 15 * 60;
-    const username = `${expiresAt}:${req.authenticatedUser.id}`;
-    const credential = crypto.createHmac('sha1', TURN_SHARED_SECRET).update(username).digest('base64');
-    iceServers.push({ urls: TURN_URLS, username, credential });
-  }
+  const iceServers = createIceServers({
+    stunUrls: process.env.RTC_STUN_URLS,
+    turnUrls: TURN_URLS.join(','),
+    turnSharedSecret: TURN_SHARED_SECRET,
+    userId: req.authenticatedUser.id,
+  });
   res.set('Cache-Control', 'no-store');
   res.json({ iceServers });
 });

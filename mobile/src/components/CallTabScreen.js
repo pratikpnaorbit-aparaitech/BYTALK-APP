@@ -12,7 +12,11 @@ import {
   Alert,
   TextInput,
   Platform,
+<<<<<<< HEAD
   Switch,
+=======
+  useWindowDimensions,
+>>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons, FontAwesome5 } from '@expo/vector-icons';
 
@@ -62,9 +66,15 @@ export default function CallTabScreen({
   request,
   socket,
 }) {
+<<<<<<< HEAD
   const [activeTopTab, setActiveTopTab] = useState('practice'); // 'practice' | 'friends' | 'progress'
   const [friendsSubTab, setFriendsSubTab] = useState('friends'); // 'friends' | 'requests'
   const [isUserOnline, setIsUserOnline] = useState(true);
+=======
+  const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
+  const isWideLayout = viewportWidth >= 768;
+  const isCompactHeight = viewportHeight < 600;
+>>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
   const [friendsRefreshing, setFriendsRefreshing] = useState(false);
   const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
   const [bottomCardMinimized, setBottomCardMinimized] = useState(false);
@@ -291,6 +301,7 @@ export default function CallTabScreen({
 
   return (
     <View style={styles.screenContainer}>
+<<<<<<< HEAD
       {/* ================= OPTIONAL INTERNAL HEADER (SUPPRESSED WHEN TopBar IS RENDERED BY App.js) ================= */}
       {!hideTopHeader && (
         <View style={styles.topHeader}>
@@ -354,11 +365,80 @@ export default function CallTabScreen({
               <Text style={styles.streakNumber}>{streakCount}</Text>
             </TouchableOpacity>
           </View>
+=======
+      {/* ================= HEADER (IMAGE 5) ================= */}
+      <View style={[styles.topHeader, isWideLayout && styles.wideHeader]}>
+        {/* Left: User Avatar + Overlapping Menu Badge */}
+        <View style={styles.userProfileWrapper}>
+          <Image source={{ uri: userAvatar }} style={styles.userAvatarImg} />
+          <TouchableOpacity
+            style={styles.menuBadgeCircle}
+            activeOpacity={0.8}
+            onPress={onBack}
+            accessibilityRole="button"
+            accessibilityLabel="Menu"
+          >
+            <Ionicons name="menu" size={14} color="#6366F1" />
+          </TouchableOpacity>
+>>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
         </View>
       )}
 
+<<<<<<< HEAD
       {/* ================= 3 TOP TABS: Practice | Friends 🔴 | Progress ================= */}
       <View style={styles.topTabBar}>
+=======
+        {/* Right action group: Get Pro, Leaderboard, Streak */}
+        <View style={styles.headerRightActions}>
+          <TouchableOpacity
+            onPress={onPressUpgrade}
+            style={styles.getProBtn}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Get Pro"
+          >
+            <Text style={styles.getProCrown}>👑</Text>
+            <Text style={styles.getProText}>Get Pro</Text>
+          </TouchableOpacity>
+
+          {/* Leaderboard Podium Icon */}
+          <TouchableOpacity
+            onPress={onPressLeaderboard}
+            style={styles.leaderboardBtn}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Leaderboard"
+          >
+            <View style={styles.podiumIconRow}>
+              <View style={[styles.podiumCol, styles.podiumCol2]}>
+                <Text style={styles.podiumNum}>2</Text>
+              </View>
+              <View style={[styles.podiumCol, styles.podiumCol1]}>
+                <Text style={styles.podiumNum}>1</Text>
+              </View>
+              <View style={[styles.podiumCol, styles.podiumCol3]}>
+                <Text style={styles.podiumNum}>3</Text>
+              </View>
+            </View>
+          </TouchableOpacity>
+
+          {/* Daily Streak Flame */}
+          <TouchableOpacity
+            onPress={onPressStreak}
+            style={styles.streakBadge}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={`Streak ${streakCount}`}
+          >
+            <Text style={styles.streakFlame}>🔥</Text>
+            <Text style={styles.streakNumber}>{streakCount}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* ================= 3 TOP TABS: Practice, Friends, Progress ================= */}
+      <View style={[styles.topTabBar, isWideLayout && styles.wideTabBar]}>
+>>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
         <TouchableOpacity
           onPress={() => setActiveTopTab('practice')}
           style={[styles.topTabItem, activeTopTab === 'practice' && styles.topTabItemActive]}
@@ -416,7 +496,11 @@ export default function CallTabScreen({
 
           {/* Practice Content Scroll: Recent Caller History + Guidelines */}
           <ScrollView
-            contentContainerStyle={styles.practiceContentScroll}
+            contentContainerStyle={[
+              styles.practiceContentScroll,
+              isWideLayout && styles.wideContent,
+              isCompactHeight && styles.compactPracticeContent,
+            ]}
             showsVerticalScrollIndicator
             persistentScrollbar
           >
@@ -527,18 +611,33 @@ export default function CallTabScreen({
               </TouchableOpacity>
             </View>
           ) : (
+<<<<<<< HEAD
             <View style={styles.bottomCardSheet}>
               {/* Header: Practice free calling for 10 minutes everyday + (i) info icon */}
               <View style={styles.freeCallingHeaderRow}>
                 <Text style={styles.freeCallingTitle}>
                   Practice free calling for 10 minutes everyday
+=======
+            <View style={[
+              styles.bottomCardSheet,
+              isWideLayout && styles.wideBottomCard,
+              isCompactHeight && styles.compactBottomCard,
+            ]}>
+              <View style={styles.freeCallingHeaderRow}>
+                <Text style={styles.freeCallingTitle}>
+                  Daily free voice limit: 10 minutes
+>>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
                 </Text>
                 <View style={styles.bottomCardHeaderActions}>
                   <TouchableOpacity
                     onPress={() =>
                       Alert.alert(
                         '10 Minutes Free Everyday! 🎁',
+<<<<<<< HEAD
                         'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited calling and faster partner matching.'
+=======
+                        'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited 24/7 speaking practice and exclusive Male/Female filters.'
+>>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
                       )
                     }
                     style={styles.infoIconBtn}
@@ -629,7 +728,10 @@ export default function CallTabScreen({
       {/* ================= TAB 2: FRIENDS VIEW (EXACT MATCH TO SCREENSHOT 4) ================= */}
       {activeTopTab === 'friends' && (
         <ScrollView
-          contentContainerStyle={styles.friendsContentScroll}
+          contentContainerStyle={[
+            styles.friendsContentScroll,
+            isWideLayout && styles.wideContent,
+          ]}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
@@ -910,7 +1012,10 @@ export default function CallTabScreen({
       {/* ================= TAB 3: PROGRESS VIEW (EXACT MATCH TO SCREENSHOT 5) ================= */}
       {activeTopTab === 'progress' && (
         <ScrollView
-          contentContainerStyle={styles.progressContentScroll}
+          contentContainerStyle={[
+            styles.progressContentScroll,
+            isWideLayout && styles.wideContent,
+          ]}
           showsVerticalScrollIndicator
           persistentScrollbar
         >
@@ -1182,6 +1287,11 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     backgroundColor: '#FFFFFF',
   },
+  wideHeader: {
+    width: '100%',
+    maxWidth: 1040,
+    alignSelf: 'center',
+  },
   userProfileWrapper: {
     position: 'relative',
   },
@@ -1293,6 +1403,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
   },
+  wideTabBar: {
+    width: '100%',
+    maxWidth: 1040,
+    alignSelf: 'center',
+  },
   topTabItem: {
     flex: 1,
     paddingVertical: 14,
@@ -1334,6 +1449,7 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 6,
   },
+<<<<<<< HEAD
   blockedListLink: {
     fontSize: 13,
     color: '#94A3B8',
@@ -1354,6 +1470,18 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
+=======
+  wideContent: {
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
+  },
+  compactPracticeContent: {
+    paddingBottom: 270,
+  },
+  guidelinesList: {
+    gap: 16,
+>>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
   },
   guidelinesTitle: {
     fontSize: 18,
@@ -1463,6 +1591,15 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: -3 },
     borderWidth: 1,
     borderColor: '#F1F5F9',
+  },
+  wideBottomCard: {
+    width: '100%',
+    maxWidth: 820,
+    alignSelf: 'center',
+  },
+  compactBottomCard: {
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 12 : 8,
   },
   minimizedBottomCard: {
     position: 'absolute',
