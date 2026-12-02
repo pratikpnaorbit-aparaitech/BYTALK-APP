@@ -4,11 +4,20 @@ import {
   canUseAudio,
   canUseVideo,
   canStartSubscribedCall,
+<<<<<<< HEAD
   entitlementPayload,
   activeSubscription,
   getFreeTrialSecondsRemaining,
   dayKey,
   FREE_TRIAL_RESET_DELAY_MS,
+=======
+  canStartAudioMatch,
+  entitlementPayload,
+  activeSubscription,
+  dayKey,
+  FREE_TRIAL_RESET_DELAY_MS,
+  getFreeTrialSecondsRemaining,
+>>>>>>> origin/main
 } from '../src/subscriptions.js';
 
 const today = new Date().toISOString().slice(0, 10);
@@ -78,6 +87,29 @@ test('calls require both participants to have an active subscription', () => {
   assert.equal(canStartSubscribedCall(activeSubscriber, { subscriptionPlan: 'free' }), false);
   assert.equal(canStartSubscribedCall({ subscriptionPlan: 'free' }, activeSubscriber), false);
   assert.equal(canStartSubscribedCall(activeSubscriber, expiredSubscriber), false);
+});
+
+test('audio matching accepts available free-trial users and excludes exhausted trials', () => {
+  const activeFreeUser = {
+    subscriptionPlan: 'free',
+    subscriptionStatus: 'inactive',
+    freeVoiceDay: today,
+    voiceSecondsUsed: 0,
+  };
+  const exhaustedFreeUser = {
+    ...activeFreeUser,
+    voiceSecondsUsed: 600,
+  };
+  const activeSubscriber = {
+    subscriptionPlan: 'basic',
+    subscriptionStatus: 'active',
+    subscriptionExpiresAt: new Date(Date.now() + 86400000),
+  };
+
+  assert.equal(canStartAudioMatch(activeFreeUser, activeFreeUser), true);
+  assert.equal(canStartAudioMatch(activeSubscriber, activeFreeUser), true);
+  assert.equal(canStartAudioMatch(activeFreeUser, exhaustedFreeUser), false);
+  assert.equal(canStartAudioMatch(exhaustedFreeUser, activeSubscriber), false);
 });
 
 test('entitlementPayload accurately reflects admin PRO grant and expiry', () => {

@@ -232,7 +232,19 @@ export async function clearSession() {
 
 // Runtime-aware API base URL resolution
 function getApiUrl() {
+<<<<<<< HEAD
   // 1. Explicit environment variable override takes highest priority
+=======
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1'].includes(window.location?.hostname)
+  ) {
+    return `http://${window.location.hostname}:4000`;
+  }
+
+  // 1. Explicit environment variable override
+>>>>>>> origin/main
   if (process.env.EXPO_PUBLIC_API_URL) {
     const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
     const isNativeLocalhost = Platform.OS !== 'web' && /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
@@ -240,7 +252,11 @@ function getApiUrl() {
     console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
   }
 
+<<<<<<< HEAD
   // 2. Web browser runtime fallback
+=======
+  // 2. Web browser runtime
+>>>>>>> origin/main
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const host = window.location.hostname;
@@ -815,8 +831,9 @@ async function request(endpoint, options = {}) {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
   };
-  if (activeAuthToken) {
-    headers['Authorization'] = `Bearer ${activeAuthToken}`;
+  const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
 
   let body = options.body;
@@ -1065,6 +1082,7 @@ function App() {
   };
 
   const handleStartRandomMatch = async () => {
+<<<<<<< HEAD
     // Prevent repeated taps from creating duplicate searches or calls
     if (isMatchingCall || isMatchingCallRef.current || callRef.current || isCalling || call) {
       return;
@@ -1072,6 +1090,10 @@ function App() {
 
     if (!isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
       setSubscriptionError('Daily free voice calling limit reached. Upgrade to PRO to continue.');
+=======
+    if (!isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
+      setSubscriptionError('Your free audio-call time has ended. Upgrade to keep calling learners.');
+>>>>>>> origin/main
       await openSubscription();
       return;
     }
@@ -1139,7 +1161,7 @@ function App() {
         setMatchingStatus('searching');
         Alert.alert(
           'No Available Learner',
-          onlineRes?.message || 'There are no subscribed co-learners online and available right now.'
+          onlineRes?.message || 'There are no co-learners online and available to call right now.'
         );
         return;
       }
@@ -2538,6 +2560,7 @@ function App() {
       Alert.alert('Sign in required', 'Sign in before starting a private call.');
       return;
     }
+<<<<<<< HEAD
     // Requirement: Only users with an active paid subscription can initiate direct voice and video calls
     if (!options.isPracticeCall && !isPaidSubscriber()) {
       Alert.alert(
@@ -2560,6 +2583,18 @@ function App() {
           'Voice and video calls are allowed only between accepted friends. Please connect as friends first.',
           [{ text: 'OK' }]
         );
+=======
+    const isFriend = checkIsFriend(partner);
+    if (!isPaidSubscriber() && !(type === 'audio' && (isFriend || getFreeTrialSecondsRemaining() > 0))) {
+      setSubscriptionError('An active subscription is required to call other co-learners.');
+      await openSubscription();
+      return;
+    }
+    if (!isFriend) {
+      if (type === 'video' && !hasVideoEntitlement()) {
+        setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
+        await openSubscription();
+>>>>>>> origin/main
         return;
       }
     }
@@ -2860,7 +2895,14 @@ function App() {
     async function connectSocket() {
       const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
       if (!active || !token) return;
-      socket = io(API, { auth: { token }, transports: ['websocket', 'polling'], autoConnect: false });
+      socket = io(API, {
+        auth: { token },
+        transports: ['websocket', 'polling'],
+        tryAllTransports: true,
+        reconnectionDelayMax: 30000,
+        randomizationFactor: 0.5,
+        autoConnect: false,
+      });
       socketRef.current = socket;
       socket.on('connect', () => {
         console.log('[BYTALK socket] connected', { api: API });
