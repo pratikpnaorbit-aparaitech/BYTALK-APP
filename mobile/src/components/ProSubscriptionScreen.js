@@ -153,13 +153,9 @@ export default function ProSubscriptionScreen({
 
   // Auto-verify when returning to app from PhonePe / Paytm / GPay / Browser
   useEffect(() => {
-<<<<<<< HEAD
     const checkPendingPayment = async (isManual = false) => {
-=======
-    const checkPendingPayment = async () => {
       if (!activeAuthToken) return;
 
->>>>>>> origin/main
       let session = pendingPaymentSessionRef.current;
       if (!session && typeof window !== 'undefined' && window.localStorage) {
         try {
@@ -260,11 +256,7 @@ export default function ProSubscriptionScreen({
         document.removeEventListener('visibilitychange', () => checkPendingPayment());
       }
     };
-<<<<<<< HEAD
-  }, [onRequest, showPaymentBanner]);
-=======
-  }, [activeAuthToken, onRequest]);
->>>>>>> origin/main
+  }, [activeAuthToken, onRequest, showPaymentBanner]);
 
   const selectedPlan = activePlans.find((p) => p.id === selectedPlanId) || activePlans[0] || PRO_PLANS[0];
   const discountRate = couponApplied ? 0.25 : 0;

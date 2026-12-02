@@ -14,6 +14,23 @@ const RAZORPAY_SECRET = 's2Uz1AXF7qFwCf0M7cC3pPSl';
 
 const tokenA = jwt.sign({ userId: '6ae9911b7c9278ebe14bc577', email: 'pratikumeshpawar@gmail.com' }, JWT_SECRET);
 const tokenB = jwt.sign({ userId: '6ae9eae0964cf8d3052a1adf', email: 'pratikumeshpawar2121@gmail.com' }, JWT_SECRET);
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'aparaitech';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '12345678';
+
+let cachedAdminToken = null;
+async function getAdminToken() {
+  if (cachedAdminToken) return cachedAdminToken;
+  const res = await fetch(`${API}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: ADMIN_USERNAME, password: ADMIN_PASSWORD }),
+  });
+  const data = await res.json();
+  assert.equal(res.status, 200, 'Admin login must succeed');
+  assert.ok(data.token, 'Admin token must be returned');
+  cachedAdminToken = data.token;
+  return cachedAdminToken;
+}
 
 test('E2E: Check GET /api/friends returns valid friends and pending requests structure', async () => {
   const token = jwt.sign({ userId: '6aea2c88d7c95a2b09eb25b5', email: 'akanshaatole0202@gmail.com' }, JWT_SECRET);
@@ -77,40 +94,90 @@ test('E2E: Admin Panel static dashboard is served at /admin with assets', async 
   assert.ok(html.includes('/admin/assets/'), 'Should reference /admin/assets/');
 });
 
-test('E2E: Admin API endpoints work (users, subscriptions, plans, grant, revoke, audit)', async () => {
-  const usersRes = await fetch(`${API}/api/admin/users`);
+test('E2E: Admin Login (aparaitech) & API endpoints work (users, delete user, subscriptions, plans, grant, revoke, audit)', async () => {
+  const unauthRes = await fetch(`${API}/api/admin/users`);
+  assert.equal(unauthRes.status, 401, 'Unauthenticated admin users request must return 401');
+
+  const wrongLoginRes = await fetch(`${API}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: ADMIN_USERNAME, password: 'wrongpassword' }),
+  });
+  assert.equal(wrongLoginRes.status, 401, 'Wrong admin password must return 401');
+
+  const adminToken = await getAdminToken();
+  const authHeader = { Authorization: `Bearer ${adminToken}` };
+
+  const usersRes = await fetch(`${API}/api/admin/users`, { headers: authHeader });
   assert.equal(usersRes.status, 200);
   const users = await usersRes.json();
   assert.ok(Array.isArray(users), 'Admin users should return array');
 
-  const subRes = await fetch(`${API}/api/admin/subscriptions`);
+  const subRes = await fetch(`${API}/api/admin/subscriptions`, { headers: authHeader });
   assert.equal(subRes.status, 200);
   const subData = await subRes.json();
   assert.ok(Array.isArray(subData.subscriptions), 'Subscriptions should return array');
 
-  const plansRes = await fetch(`${API}/api/admin/plans`);
+  const plansRes = await fetch(`${API}/api/admin/plans`, { headers: authHeader });
   assert.equal(plansRes.status, 200);
   const plansData = await plansRes.json();
   assert.ok(Array.isArray(plansData.plans), 'Plans should return array');
 
-  const auditRes = await fetch(`${API}/api/admin/audit`);
+  const auditRes = await fetch(`${API}/api/admin/audit`, { headers: authHeader });
   assert.equal(auditRes.status, 200);
   const auditData = await auditRes.json();
   assert.ok(Array.isArray(auditData.auditLogs), 'Audit logs should return array');
+
+  // Test User Deletion option
+  const tempReg = await fetch(`${API}/api/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Temp Delete Target',
+      email: `delete_target_${Date.now()}@bytalk.test`,
+      password: 'Password123!',
+    }),
+  }).then((r) => r.json());
+  assert.ok(tempReg.token && tempReg.user?.id, 'Temp user registered for deletion test');
+
+  const unauthDel = await fetch(`${API}/api/admin/users/${tempReg.user.id}`, { method: 'DELETE' });
+  assert.equal(unauthDel.status, 401, 'Unauthenticated user delete must return 401');
+
+  const delRes = await fetch(`${API}/api/admin/users/${tempReg.user.id}`, {
+    method: 'DELETE',
+    headers: authHeader,
+  });
+  assert.equal(delRes.status, 200, 'Admin user deletion must succeed');
+  const delData = await delRes.json();
+  assert.equal(delData.ok, true);
+  assert.equal(delData.deletedUserId, tempReg.user.id);
+
+  const usersAfterDel = await fetch(`${API}/api/admin/users`, { headers: authHeader }).then((r) => r.json());
+  assert.equal(usersAfterDel.some((u) => u.id === tempReg.user.id), false, 'Deleted user must not appear in users list');
+
+  const deletedUserMe = await fetch(`${API}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${tempReg.token}` },
+  });
+  assert.equal(deletedUserMe.status, 401, 'Deleted user token must no longer authenticate');
+
+  const auditAfterDel = await fetch(`${API}/api/admin/audit`, { headers: authHeader }).then((r) => r.json());
+  assert.ok(auditAfterDel.auditLogs.some((a) => a.eventType === 'USER_DELETED'), 'Audit log should include USER_DELETED');
 });
 
 test('E2E: Friend Request Permissions: Unsubscribed Account B cannot send requests; Paid Account A can send, Account B can accept', async () => {
+  const adminToken = await getAdminToken();
+  const adminHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` };
   // 1. Ensure Account B is free/unsubscribed
   await fetch(`${API}/api/admin/subscriptions/revoke`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ userId: '6ae9eae0964cf8d3052a1adf' }),
   });
 
   // 2. Ensure Account A has active paid subscription
   await fetch(`${API}/api/admin/subscriptions/grant`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ userId: '6ae9911b7c9278ebe14bc577', planId: '3months', durationDays: 90, amount: 699 }),
   });
 
@@ -169,16 +236,74 @@ test('E2E: Friend Request Permissions: Unsubscribed Account B cannot send reques
   assert.ok(friendsB.friends.some((f) => f.id === '6ae9911b7c9278ebe14bc577' || f.name === 'pratik'), 'B sees A as friend');
 });
 
-test('E2E: Calling Permissions over Socket.IO: Free Account B cannot initiate call; Paid Account A can call, Free Account B can answer', async () => {
-  // Ensure Account A is Paid and Account B is Free
+test('E2E: Private Chat Permissions: Accepted friends require active subscription on initiator; non-friends blocked', async () => {
+  const adminToken = await getAdminToken();
+  const adminHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` };
   await fetch(`${API}/api/admin/subscriptions/grant`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ userId: '6ae9911b7c9278ebe14bc577', planId: '3months', durationDays: 90, amount: 699 }),
   });
   await fetch(`${API}/api/admin/subscriptions/revoke`, {
     method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ userId: '6ae9eae0964cf8d3052a1adf' }),
+  });
+
+  const nonFriendReg = await fetch(`${API}/api/register`, {
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'NonFriend Tester',
+      email: `nonfriend_${Date.now()}@bytalk.com`,
+      password: 'Password123!',
+    }),
+  }).then((r) => r.json());
+  assert.ok(nonFriendReg.token && nonFriendReg.user?.id, 'Fresh non-friend registered');
+
+  const freeChatRes = await fetch(`${API}/api/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenB}` },
+    body: JSON.stringify({ to: '6ae9911b7c9278ebe14bc577', text: 'Hello from unsubscribed friend' }),
+  });
+  assert.equal(freeChatRes.status, 403, 'Unsubscribed friend must be blocked from initiating private chat');
+  const freeChatData = await freeChatRes.json();
+  assert.equal(freeChatData.code, 'subscription_required');
+
+  const paidFriendChatRes = await fetch(`${API}/api/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+    body: JSON.stringify({ to: '6ae9eae0964cf8d3052a1adf', text: 'Hello from subscribed friend' }),
+  });
+  assert.equal(paidFriendChatRes.status, 201, 'Subscribed user can initiate private chat with accepted friend');
+
+  const nonFriendChatRes = await fetch(`${API}/api/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+    body: JSON.stringify({ to: nonFriendReg.user.id, text: 'Hello stranger' }),
+  });
+  assert.equal(nonFriendChatRes.status, 403, 'Paid user cannot message non-friend without accepted friendship');
+  const nonFriendChatData = await nonFriendChatRes.json();
+  assert.equal(nonFriendChatData.code, 'friends_only');
+
+  await fetch(`${API}/api/admin/users/${nonFriendReg.user.id}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+});
+
+test('E2E: Calling Permissions over Socket.IO: Free Account B cannot initiate call; Paid Account A can call, Free Account B can answer', async () => {
+  const adminToken = await getAdminToken();
+  const adminHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` };
+  // Ensure Account A is Paid and Account B is Free
+  await fetch(`${API}/api/admin/subscriptions/grant`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ userId: '6ae9911b7c9278ebe14bc577', planId: '3months', durationDays: 90, amount: 699 }),
+  });
+  await fetch(`${API}/api/admin/subscriptions/revoke`, {
+    method: 'POST',
+    headers: adminHeaders,
     body: JSON.stringify({ userId: '6ae9eae0964cf8d3052a1adf' }),
   });
 
@@ -338,10 +463,12 @@ test('E2E: Razorpay Webhook signature verification, plan activation, deduplicati
 });
 
 test('E2E: Subscription Expiry enforces restriction on sending friend requests and initiating calls', async () => {
+  const adminToken = await getAdminToken();
+  const adminHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` };
   // 1. Manually expire Account A's subscription (grant with -1 days)
   await fetch(`${API}/api/admin/subscriptions/grant`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ userId: '6ae9911b7c9278ebe14bc577', planId: '3months', durationDays: -1, amount: 699 }),
   });
 
@@ -383,7 +510,10 @@ test('E2E: Subscription Expiry enforces restriction on sending friend requests a
 });
 
 test('E2E: Admin Dashboard accurately shows Active, Pending, Failed, and Expired subscription statuses', async () => {
-  const subRes = await fetch(`${API}/api/admin/subscriptions`);
+  const adminToken = await getAdminToken();
+  const subRes = await fetch(`${API}/api/admin/subscriptions`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
   assert.equal(subRes.status, 200);
   const data = await subRes.json();
   assert.ok(Array.isArray(data.subscriptions));
@@ -404,10 +534,12 @@ test('E2E: Admin Dashboard accurately shows Active, Pending, Failed, and Expired
 });
 
 test('E2E: Video Calling Permissions: Basic plan blocked with video_plan_required, Pro plan succeeds', async () => {
+  const adminToken = await getAdminToken();
+  const adminHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` };
   // Grant Basic plan to Account A
   await fetch(`${API}/api/admin/subscriptions/grant`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ userId: '6ae9911b7c9278ebe14bc577', planId: 'basic', durationDays: 30, amount: 199 }),
   });
 
@@ -429,7 +561,7 @@ test('E2E: Video Calling Permissions: Basic plan blocked with video_plan_require
     // Upgrade Account A to Pro plan
     await fetch(`${API}/api/admin/subscriptions/grant`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: adminHeaders,
       body: JSON.stringify({ userId: '6ae9911b7c9278ebe14bc577', planId: '3months', durationDays: 90, amount: 699 }),
     });
 

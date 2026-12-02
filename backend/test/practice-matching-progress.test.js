@@ -30,7 +30,7 @@ test('Practice & Progress: GET /api/practice/progress returns valid activity sta
   assert.ok(progData.weeklyActivity.some((d) => d.day === 'SAT'), 'Expected SAT in weekly activity');
 });
 
-test('Practice & Progress: GET /api/practice/history returns caller history', async () => {
+test('Practice & Progress: GET /api/practice/history returns real caller history without demo items', async () => {
   const userEmail = `histtest_${Date.now()}@bytalk.com`;
   const regRes = await fetch(`${BASE_URL}/api/register`, {
     method: 'POST',
@@ -47,11 +47,7 @@ test('Practice & Progress: GET /api/practice/history returns caller history', as
   const histData = await histRes.json();
   assert.ok(histData.ok, 'Expected ok: true');
   assert.ok(Array.isArray(histData.history), 'Expected history array');
-  assert.ok(histData.history.length >= 3, 'Expected at least 3 caller history items');
-
-  const rajItem = histData.history.find((h) => h.partnerName === 'Raj');
-  assert.ok(rajItem, 'Expected Raj caller history item');
-  assert.strictEqual(rajItem.durationText, '57secs');
+  assert.strictEqual(histData.history.length, 0, 'Fresh user should have no fake/demo history');
 });
 
 test('Practice Matching: socket events practice:find_partner and practice:cancel work', async () => {
@@ -63,11 +59,18 @@ test('Practice Matching: socket events practice:find_partner and practice:cancel
     body: JSON.stringify({ name: 'Learner A', email: emailA, password: 'Password123!' }),
   }).then((r) => r.json());
 
-  // Grant PRO to user A
-  await fetch(`${BASE_URL}/api/admin/users/${regA.user.id}/grant-pro`, {
+  // Grant PRO to user A using authenticated Admin session
+  const adminLogin = await fetch(`${BASE_URL}/api/admin/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ durationDays: 30 }),
+    body: JSON.stringify({ username: process.env.ADMIN_USERNAME || 'aparaitech', password: process.env.ADMIN_PASSWORD || '12345678' }),
+  }).then((r) => r.json());
+  assert.ok(adminLogin.token, 'Expected admin token');
+
+  await fetch(`${BASE_URL}/api/admin/subscriptions/grant`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLogin.token}` },
+    body: JSON.stringify({ userId: regA.user.id, durationDays: 30 }),
   });
 
   const socketA = Client(BASE_URL, {

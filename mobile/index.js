@@ -1,14 +1,32 @@
 import React from 'react';
 import { registerRootComponent } from 'expo';
 import { View, Text, TouchableOpacity, StyleSheet, SafeAreaView, StatusBar } from 'react-native';
-import App from './App';
 
-// Global error handler to prevent native crash on Android release builds
+let AppComponent = null;
+let initialBootError = null;
+try {
+  AppComponent = require('./App').default;
+} catch (bootErr) {
+  console.error('[BYTALK BootError]', bootErr?.message || bootErr, bootErr?.stack);
+  initialBootError = bootErr;
+}
+
+const fatalListeners = new Set();
+let latestFatalError = initialBootError;
+
+// Global error handler to prevent silent black-screen crashes on Android release builds
 if (typeof global !== 'undefined' && global.ErrorUtils) {
   const originalHandler = global.ErrorUtils.getGlobalHandler();
   global.ErrorUtils.setGlobalHandler((error, isFatal) => {
     console.error('[BYTALK GlobalError]', isFatal ? 'FATAL' : 'NON-FATAL', error?.message || error, error?.stack);
-    // In release builds, avoid triggering the native exception reporter so the user stays in the app
+    if (isFatal) {
+      latestFatalError = error;
+      fatalListeners.forEach((listener) => {
+        try {
+          listener(error);
+        } catch {}
+      });
+    }
     if (__DEV__ && originalHandler) {
       try {
         originalHandler(error, isFatal);
@@ -20,7 +38,18 @@ if (typeof global !== 'undefined' && global.ErrorUtils) {
 class RootErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: Boolean(latestFatalError), error: latestFatalError };
+  }
+
+  componentDidMount() {
+    this._onFatal = (error) => {
+      this.setState({ hasError: true, error });
+    };
+    fatalListeners.add(this._onFatal);
+  }
+
+  componentWillUnmount() {
+    if (this._onFatal) fatalListeners.delete(this._onFatal);
   }
 
   static getDerivedStateFromError(error) {
@@ -32,11 +61,20 @@ class RootErrorBoundary extends React.Component {
   }
 
   handleRestart = () => {
+    latestFatalError = null;
+    if (!AppComponent) {
+      try {
+        AppComponent = require('./App').default;
+      } catch (retryErr) {
+        this.setState({ hasError: true, error: retryErr });
+        return;
+      }
+    }
     this.setState({ hasError: false, error: null });
   };
 
   render() {
-    if (this.state.hasError) {
+    if (this.state.hasError || !AppComponent) {
       return (
         <SafeAreaView style={styles.errorContainer}>
           <StatusBar barStyle="dark-content" backgroundColor="#FFF7F2" />
@@ -44,7 +82,7 @@ class RootErrorBoundary extends React.Component {
             <Text style={styles.emoji}>⚠️</Text>
             <Text style={styles.title}>Oops! Something went wrong</Text>
             <Text style={styles.message}>
-              {this.state.error?.message || 'BYTALK encountered an unexpected error.'}
+              {this.state.error?.message || 'BYTALK encountered an unexpected startup error.'}
             </Text>
             <TouchableOpacity style={styles.button} onPress={this.handleRestart} activeOpacity={0.8}>
               <Text style={styles.buttonText}>Restart BYTALK</Text>
@@ -53,7 +91,8 @@ class RootErrorBoundary extends React.Component {
         </SafeAreaView>
       );
     }
-    return <App {...this.props} />;
+    const LoadedApp = AppComponent;
+    return <LoadedApp {...this.props} />;
   }
 }
 

@@ -21,6 +21,7 @@ import {
   BackHandler,
   Modal,
   Animated,
+  Easing,
   Keyboard,
   AppState,
 } from 'react-native';
@@ -49,6 +50,7 @@ import HistoryModal from './src/components/HistoryModal';
 import NotificationsModal from './src/components/NotificationsModal';
 
 const welcomeImage = require('./assets/bytalk-welcome-art.png');
+const logoIconImage = require('./assets/logo_icon.png');
 const MAX_PDF_SIZE_BYTES = 8 * 1024 * 1024;
 const CHAT_EMOJI_CATEGORIES = [
   { id: 'faces', label: 'Faces', icon: 'happy-outline', emojis: ['😀', '😃', '😄', '😁', '😆', '😅', '😂', '🤣', '😊', '😇', '🙂', '🙃', '😉', '😍', '🥰', '😘', '😋', '😜', '🤔', '😎', '😭', '😢', '😡', '🥳', '🤗', '🤩', '😴', '🙏', '✨', '👍', '👎', '👏'] },
@@ -79,68 +81,316 @@ export const getPartnerAvatarUrl = (partner) => {
   return `https://api.dicebear.com/7.x/adventurer/png?seed=${seed}&backgroundColor=ffd5dc,b6e3f4,c0aede,d1d4f9`;
 };
 
-const SAMPLE_STORIES = [
-  { id: 'st1', name: 'Mr. Ayo', avatar: 'https://api.dicebear.com/7.x/personas/png?seed=Ayo', status: 'Practicing English idioms today! 📚' },
-  { id: 'st2', name: 'Hero Anne', avatar: 'https://api.dicebear.com/7.x/adventurer/png?seed=Anne', status: 'Ready for IELTS speaking practice 🎯' },
-  { id: 'st3', name: 'Porkoo H.', avatar: 'https://api.dicebear.com/7.x/adventurer/png?seed=Porkoo', status: 'Listening to BBC English podcast 🎧' },
-  { id: 'st4', name: 'Aura Ak...', avatar: 'https://api.dicebear.com/7.x/adventurer/png?seed=Aura', status: 'Who wants to do a 10-min voice call? 📞' },
-  { id: 'st5', name: 'Walter H...', avatar: 'https://api.dicebear.com/7.x/adventurer/png?seed=Walter', status: 'Improving vocabulary day by day! 🚀' },
-];
+function renderSafeAvatar(rawUri, fallbackName, imgStyle, emojiSize = 22) {
+  const uriStr = typeof rawUri === 'string' ? rawUri.trim() : '';
+  const flatStyle = StyleSheet.flatten(imgStyle) || {};
+  if (uriStr.startsWith('emoji:')) {
+    const parts = uriStr.split(':');
+    const emojiChar = parts[1] || '🙂';
+    const bgColor = parts[2] || flatStyle.backgroundColor || '#EEF2FF';
+    return (
+      <View style={[imgStyle, { backgroundColor: bgColor, alignItems: 'center', justifyContent: 'center' }]}>
+        <Text style={{ fontSize: emojiSize }}>{emojiChar}</Text>
+      </View>
+    );
+  }
+  if (uriStr && (/^(https?:\/\/|data:|file:|\/)/i.test(uriStr))) {
+    return <Image source={{ uri: uriStr }} style={imgStyle} />;
+  }
+  const initial = String(fallbackName || 'L').trim().charAt(0).toUpperCase() || 'L';
+  return (
+    <View style={[imgStyle, { backgroundColor: flatStyle.backgroundColor || '#EEF2FF', alignItems: 'center', justifyContent: 'center' }]}>
+      <Text style={{ fontSize: Math.max(13, Math.round(emojiSize * 0.78)), fontWeight: '800', color: '#4F46E5' }}>
+        {initial}
+      </Text>
+    </View>
+  );
+}
 
-const SAMPLE_CONVERSATIONS = [
-  {
-    user: { id: 'sample-1', name: 'Mr. Tayo Ade', displayName: 'Mr. Tayo Ade', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Tayo', online: true, country: 'Nigeria', learningLanguage: 'English' },
-    latestMessage: { text: "Good morning, Mr. Tayo. I'll help create a dialogue between the accountant and the supervisor on the situation of the warehouse.", from: 'me', at: new Date(Date.now() - 5 * 60 * 1000).toISOString(), readAt: new Date().toISOString() },
-    unreadCount: 0,
-    timeDisplay: '15:05',
-    hasCheckmark: true,
-  },
-  {
-    user: { id: 'sample-2', name: 'Babe ❤️', displayName: 'Babe ❤️', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Babe', online: true, country: 'United Kingdom', learningLanguage: 'English' },
-    latestMessage: { text: 'Typing...', from: 'sample-2', isTyping: true, at: new Date(Date.now() - 10 * 60 * 1000).toISOString() },
-    unreadCount: 2,
-    timeDisplay: '15:00',
-  },
-  {
-    user: { id: 'sample-3', name: 'Hero Anne', displayName: 'Hero Anne', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Anne', online: false, country: 'Canada', learningLanguage: 'English' },
-    latestMessage: { text: 'Kindly check your mail for the necessary document for the project.', from: 'sample-3', at: new Date(Date.now() - 25 * 60 * 1000).toISOString() },
-    unreadCount: 2,
-    timeDisplay: '14:44',
-  },
-  {
-    user: { id: 'sample-4', name: 'Drey', displayName: 'Drey', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Drey', online: true, country: 'United States', learningLanguage: 'English' },
-    latestMessage: { text: 'Do well to reach out to him on my behalf. I would be expecting your feedback. Thank you.', from: 'sample-4', at: new Date(Date.now() - 120 * 60 * 1000).toISOString() },
-    unreadCount: 0,
-    timeDisplay: '13:00',
-  },
-  {
-    user: { id: 'sample-5', name: 'Baby Sis 🦋', displayName: 'Baby Sis 🦋', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Sis', online: false, country: 'Australia', learningLanguage: 'English' },
-    latestMessage: { text: 'Okay, no problem.', from: 'me', at: new Date(Date.now() - 150 * 60 * 1000).toISOString(), readAt: new Date().toISOString() },
-    unreadCount: 0,
-    timeDisplay: '12:37',
-    hasCheckmark: true,
-  },
-  {
-    user: { id: 'sample-6', name: 'Akin A.A', displayName: 'Akin A.A', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Akin', online: false, country: 'Kenya', learningLanguage: 'English' },
-    latestMessage: { text: 'Probably when you get back.', from: 'sample-6', at: new Date(Date.now() - 240 * 60 * 1000).toISOString() },
-    unreadCount: 0,
-    timeDisplay: '11:00',
-    hasCheckmark: true,
-  },
-  {
-    user: { id: 'sample-7', name: 'Kenny Gurl', displayName: 'Kenny Gurl', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Kenny', online: true, country: 'South Africa', learningLanguage: 'English' },
-    latestMessage: { text: 'Your articles are well articulated. The message was concise and straight to the point. I will definitely recommend to my c...', from: 'sample-7', at: new Date(Date.now() - 300 * 60 * 1000).toISOString() },
-    unreadCount: 0,
-    timeDisplay: '10:00',
-    hasCheckmark: true,
-  },
-  {
-    user: { id: 'sample-8', name: 'Pam Pam', displayName: 'Pam Pam', avatarUrl: 'https://api.dicebear.com/7.x/adventurer/png?seed=Pam', online: false, country: 'India', learningLanguage: 'English' },
-    latestMessage: { text: 'I have seen the latest series, you have to check it out, you will definitely love it.', from: 'sample-8', at: new Date(Date.now() - 360 * 60 * 1000).toISOString() },
-    unreadCount: 0,
-    timeDisplay: '09:41',
-  },
-];
+function LaunchSplashScreen({ startupError, isReadyToExit, onExitComplete, onRetry, onContinueToLogin }) {
+  const { width, height } = useWindowDimensions();
+  const isCompact = width < 360 || height < 620;
+  const isTablet = width >= 768;
+  const cardSize = isTablet ? 116 : isCompact ? 80 : 96;
+  const logoSize = Math.round(cardSize * 0.74);
+  const innerHaloSize = Math.round(cardSize * 1.35);
+  const outerHaloSize = Math.round(cardSize * 1.72);
+  const titleFontSize = isTablet ? 34 : isCompact ? 26 : 30;
+
+  const scaleAnim = useRef(new Animated.Value(0.76)).current;
+  const opacityAnim = useRef(new Animated.Value(0)).current;
+  const textSlideAnim = useRef(new Animated.Value(16)).current;
+  const textOpacityAnim = useRef(new Animated.Value(0)).current;
+  const haloAnim = useRef(new Animated.Value(0)).current;
+  const dot1Anim = useRef(new Animated.Value(0.4)).current;
+  const dot2Anim = useRef(new Animated.Value(0.4)).current;
+  const dot3Anim = useRef(new Animated.Value(0.4)).current;
+  const exitFadeAnim = useRef(new Animated.Value(1)).current;
+  const exitStartedRef = useRef(false);
+
+  useEffect(() => {
+    const useNative = Platform.OS !== 'web';
+    Animated.parallel([
+      Animated.timing(opacityAnim, {
+        toValue: 1,
+        duration: 420,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: useNative,
+      }),
+      Animated.spring(scaleAnim, {
+        toValue: 1,
+        friction: 6,
+        tension: 65,
+        useNativeDriver: useNative,
+      }),
+      Animated.sequence([
+        Animated.delay(140),
+        Animated.parallel([
+          Animated.timing(textOpacityAnim, {
+            toValue: 1,
+            duration: 360,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: useNative,
+          }),
+          Animated.timing(textSlideAnim, {
+            toValue: 0,
+            duration: 380,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: useNative,
+          }),
+        ]),
+      ]),
+    ]).start();
+
+    const pulseLoop = Animated.loop(
+      Animated.timing(haloAnim, {
+        toValue: 1,
+        duration: 1800,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: useNative,
+      })
+    );
+    pulseLoop.start();
+
+    const makeDotLoop = (anim, delay) => Animated.loop(
+      Animated.sequence([
+        Animated.delay(delay),
+        Animated.timing(anim, {
+          toValue: 1,
+          duration: 360,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: useNative,
+        }),
+        Animated.timing(anim, {
+          toValue: 0.35,
+          duration: 360,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: useNative,
+        }),
+      ])
+    );
+    const d1 = makeDotLoop(dot1Anim, 0);
+    const d2 = makeDotLoop(dot2Anim, 160);
+    const d3 = makeDotLoop(dot3Anim, 320);
+    d1.start();
+    d2.start();
+    d3.start();
+
+    return () => {
+      pulseLoop.stop();
+      d1.stop();
+      d2.stop();
+      d3.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isReadyToExit && !startupError && !exitStartedRef.current) {
+      exitStartedRef.current = true;
+      Animated.timing(exitFadeAnim, {
+        toValue: 0,
+        duration: 240,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: Platform.OS !== 'web',
+      }).start(() => {
+        if (onExitComplete) onExitComplete();
+      });
+    }
+  }, [isReadyToExit, startupError]);
+
+  const innerScale = haloAnim.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.24] });
+  const innerOpacity = haloAnim.interpolate({ inputRange: [0, 0.7, 1], outputRange: [0.45, 0.18, 0] });
+  const outerScale = haloAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1.38] });
+  const outerOpacity = haloAnim.interpolate({ inputRange: [0, 0.7, 1], outputRange: [0.3, 0.1, 0] });
+
+  return (
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: '#FFF8F4' }]}>
+      <StatusBar barStyle="dark-content" backgroundColor="#FFF8F4" />
+      <Animated.View
+        style={{
+          flex: 1,
+          justifyContent: 'center',
+          alignItems: 'center',
+          paddingHorizontal: isCompact ? 20 : 28,
+          opacity: exitFadeAnim,
+        }}
+      >
+        <Animated.View style={{ alignItems: 'center', opacity: opacityAnim, transform: [{ scale: scaleAnim }] }}>
+          <View style={{ alignItems: 'center', justifyContent: 'center', width: outerHaloSize, height: outerHaloSize, marginBottom: isCompact ? 10 : 16 }}>
+            <Animated.View
+              style={{
+                position: 'absolute',
+                width: outerHaloSize,
+                height: outerHaloSize,
+                borderRadius: outerHaloSize / 2,
+                backgroundColor: 'rgba(255, 105, 61, 0.14)',
+                opacity: outerOpacity,
+                transform: [{ scale: outerScale }],
+              }}
+            />
+            <Animated.View
+              style={{
+                position: 'absolute',
+                width: innerHaloSize,
+                height: innerHaloSize,
+                borderRadius: innerHaloSize / 2,
+                backgroundColor: 'rgba(255, 105, 61, 0.2)',
+                opacity: innerOpacity,
+                transform: [{ scale: innerScale }],
+              }}
+            />
+            <View
+              style={{
+                width: cardSize,
+                height: cardSize,
+                borderRadius: Math.round(cardSize * 0.28),
+                backgroundColor: '#FFFFFF',
+                alignItems: 'center',
+                justifyContent: 'center',
+                shadowColor: '#FF693D',
+                shadowOpacity: 0.22,
+                shadowRadius: 16,
+                shadowOffset: { width: 0, height: 6 },
+                elevation: 8,
+              }}
+            >
+              <Image
+                source={logoIconImage}
+                style={{ width: logoSize, height: logoSize, borderRadius: Math.round(logoSize * 0.26) }}
+                resizeMode="contain"
+                accessibilityLabel="BYTALK logo"
+              />
+            </View>
+          </View>
+
+          <Animated.View style={{ alignItems: 'center', opacity: textOpacityAnim, transform: [{ translateY: textSlideAnim }] }}>
+            <Text style={{ fontSize: titleFontSize, fontWeight: '900', letterSpacing: 1.2, color: '#17172F' }}>
+              BY<Text style={{ color: '#FF693D' }}>TALK</Text>
+            </Text>
+            <Text style={{ fontSize: isCompact ? 12 : 13.5, color: '#64748B', marginTop: 4, fontWeight: '600', textAlign: 'center' }}>
+              Speak English. Connect Worldwide.
+            </Text>
+          </Animated.View>
+
+          {startupError ? (
+            <View
+              style={{
+                marginTop: 24,
+                width: '100%',
+                maxWidth: 320,
+                backgroundColor: '#FFFFFF',
+                borderRadius: 18,
+                padding: 16,
+                borderWidth: 1,
+                borderColor: '#FECACA',
+                alignItems: 'center',
+              }}
+            >
+              <Ionicons name="cloud-offline-outline" size={26} color="#DC2626" />
+              <Text style={{ fontSize: 15, fontWeight: '800', color: '#991B1B', marginTop: 8, textAlign: 'center' }}>
+                Could not reach BYTALK server
+              </Text>
+              <Text style={{ fontSize: 12.5, color: '#64748B', marginTop: 6, textAlign: 'center', lineHeight: 18 }}>
+                {startupError}
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+                <TouchableOpacity
+                  onPress={onRetry}
+                  style={{ backgroundColor: '#FF693D', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 12 }}
+                  activeOpacity={0.85}
+                >
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Retry</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={onContinueToLogin}
+                  style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12 }}
+                  activeOpacity={0.85}
+                >
+                  <Text style={{ color: '#334155', fontWeight: '700', fontSize: 13 }}>Sign In</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
+            <View style={{ marginTop: isCompact ? 18 : 26, alignItems: 'center' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 10 }}>
+                {[dot1Anim, dot2Anim, dot3Anim].map((dotAnim, idx) => (
+                  <Animated.View
+                    key={idx}
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: '#FF693D',
+                      opacity: dotAnim,
+                      transform: [{ scale: dotAnim }],
+                    }}
+                  />
+                ))}
+              </View>
+              <Text style={{ fontSize: 12.5, color: '#747487', fontWeight: '600' }}>
+                Preparing your practice space...
+              </Text>
+            </View>
+          )}
+        </Animated.View>
+      </Animated.View>
+    </SafeAreaView>
+  );
+}
+
+function PulsingCallHalo({ size = 128, color = 'rgba(99, 102, 241, 0.28)' }) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(pulse, {
+        toValue: 1,
+        duration: 1600,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: Platform.OS !== 'web',
+      })
+    );
+    loop.start();
+    return () => loop.stop();
+  }, []);
+  const scale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.38] });
+  const opacity = pulse.interpolate({ inputRange: [0, 0.7, 1], outputRange: [0.65, 0.25, 0] });
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: color,
+        opacity,
+        transform: [{ scale }],
+      }}
+    />
+  );
+}
+
+const SAMPLE_STORIES = [];
 
 // Secure storage adapter:
 // Uses Expo SecureStore on native builds (iOS / Android) and AsyncStorage on Web
@@ -234,16 +484,7 @@ export async function clearSession() {
 const DEFAULT_API_URL = 'https://bytalk-app.onrender.com';
 
 function getApiUrl() {
-  if (
-    Platform.OS === 'web' &&
-    typeof window !== 'undefined' &&
-    ['localhost', '127.0.0.1'].includes(window.location?.hostname)
-  ) {
-    return `http://${window.location.hostname}:4000`;
-  }
-
   // 1. Explicit environment variable override
->>>>>>> origin/main
   if (process.env.EXPO_PUBLIC_API_URL) {
     const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
     const isNativeLocalhost = Platform.OS !== 'web' && /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
@@ -251,19 +492,7 @@ function getApiUrl() {
     console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
   }
 
-  if (
-    Platform.OS === 'web' &&
-    typeof window !== 'undefined' &&
-    ['localhost', '127.0.0.1'].includes(window.location?.hostname)
-  ) {
-    return DEFAULT_API_URL;
-  }
-
-<<<<<<< HEAD
-  // 2. Web browser runtime fallback
-=======
   // 2. Web browser runtime
->>>>>>> origin/main
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const host = window.location.hostname;
@@ -856,19 +1085,33 @@ async function request(endpoint, options = {}) {
   }
 
   const url = `${API}/api/${endpoint}`;
-  const requestOptions = { ...options, headers, body };
   const method = String(options.method || 'GET').toUpperCase();
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15000;
+  const fetchWithTimeout = async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, {
+        ...options,
+        headers,
+        body,
+        ...(controller && !options.signal ? { signal: controller.signal } : {}),
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
   let response;
   try {
-    response = await fetch(url, requestOptions);
+    response = await fetchWithTimeout();
   } catch (netErr) {
     if (method !== 'GET') {
       throw createNetworkError(netErr);
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => setTimeout(resolve, 450));
     try {
-      response = await fetch(url, requestOptions);
+      response = await fetchWithTimeout();
     } catch (retryError) {
       throw createNetworkError(retryError);
     }
@@ -1100,23 +1343,75 @@ function App() {
     loadSubscription().catch(() => {});
   };
 
+  const runHttpRandomFallback = async () => {
+    try {
+      const recentIds = recentPartnerHistoryRef.current || [];
+      const queryParams = `?exclude=${encodeURIComponent(recentIds.join(','))}&lastCalled=${encodeURIComponent(lastCalledPartnerIdRef.current || '')}`;
+      const onlineRes = await request(`practice/random-online${queryParams}`);
+      if (!onlineRes?.ok || !onlineRes.user || onlineRes.user.id?.startsWith('partner_')) {
+        if (matchingTimeoutRef.current) {
+          clearTimeout(matchingTimeoutRef.current);
+          matchingTimeoutRef.current = null;
+        }
+        setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
+        setMatchingStatus('searching');
+        Alert.alert(
+          'No Available Learner',
+          onlineRes?.message || 'There are no co-learners online and available to call right now.'
+        );
+        return;
+      }
+
+      const chosenPartner = onlineRes.user;
+      lastCalledPartnerIdRef.current = chosenPartner.id;
+      recentPartnerHistoryRef.current = [
+        chosenPartner.id,
+        ...(recentPartnerHistoryRef.current || []).filter((id) => id !== chosenPartner.id),
+      ].slice(0, 10);
+
+      if (matchingTimeoutRef.current) {
+        clearTimeout(matchingTimeoutRef.current);
+        matchingTimeoutRef.current = null;
+      }
+      setMatchingStatus('connecting');
+      setTimeout(() => {
+        setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
+        startCall(chosenPartner, 'audio', { isPracticeCall: true });
+      }, 450);
+    } catch (err) {
+      console.warn('[BYTALK matching error]', err);
+      if (matchingTimeoutRef.current) {
+        clearTimeout(matchingTimeoutRef.current);
+        matchingTimeoutRef.current = null;
+      }
+      setIsMatchingCall(false);
+      isMatchingCallRef.current = false;
+      setMatchingStatus('searching');
+      Alert.alert(
+        'Connection Notice',
+        'Could not search for online co-learners right now. Please check your connection and try again.'
+      );
+    }
+  };
+
   const handleStartRandomMatch = async () => {
-<<<<<<< HEAD
     // Prevent repeated taps from creating duplicate searches or calls
-    if (isMatchingCall || isMatchingCallRef.current || callRef.current || isCalling || call) {
+    if (isMatchingCall || isMatchingCallRef.current || callRef.current || call) {
       return;
     }
 
     if (!isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
-      setSubscriptionError('Daily free voice calling limit reached. Upgrade to PRO to continue.');
-=======
-    if (!isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
       setSubscriptionError('Your free audio-call time has ended. Upgrade to keep calling learners.');
->>>>>>> origin/main
       await openSubscription();
       return;
     }
 
+    if (practiceReceiverTimeoutRef.current) {
+      clearTimeout(practiceReceiverTimeoutRef.current);
+      practiceReceiverTimeoutRef.current = null;
+    }
     setMatchingStatus('searching');
     setIsMatchingCall(true);
     isMatchingCallRef.current = true;
@@ -1131,7 +1426,7 @@ function App() {
       isMatchingCallRef.current = false;
       setMatchingStatus('searching');
       if (socketRef.current?.connected) {
-        socketRef.current.emit('practice:cancel', () => {});
+        socketRef.current.emit('practice:cancel', { matchId: practiceMatchRef.current }, () => {});
       }
       const title = 'Finding a Partner';
       const msg = 'No co-learners are currently searching. Would you like to retry search or browse active learners in Discover?';
@@ -1152,10 +1447,15 @@ function App() {
       }
     }, 35000);
 
-    // If realtime socket is connected, enter the practice matching queue
+    // If realtime socket is connected, enter the practice matching queue (with 4s ack fallback to REST)
     if (socketRef.current?.connected) {
       ringtoneManager.stopRinging();
-      socketRef.current.emit('practice:find_partner', {}, (ack) => {
+      socketRef.current.timeout(4000).emit('practice:find_partner', {}, async (timeoutErr, ack) => {
+        if (timeoutErr) {
+          console.warn('[BYTALK matching] socket queue ack timed out; falling back to random-online');
+          await runHttpRandomFallback();
+          return;
+        }
         if (ack?.error) {
           if (matchingTimeoutRef.current) {
             clearTimeout(matchingTimeoutRef.current);
@@ -1170,44 +1470,7 @@ function App() {
       return;
     }
 
-    try {
-      const recentIds = recentPartnerHistoryRef.current || [];
-      const queryParams = `?exclude=${encodeURIComponent(recentIds.join(','))}&lastCalled=${encodeURIComponent(lastCalledPartnerIdRef.current || '')}`;
-      const onlineRes = await request(`practice/random-online${queryParams}`);
-      if (!onlineRes?.ok || !onlineRes.user || onlineRes.user.id?.startsWith('partner_')) {
-        setIsMatchingCall(false);
-        isMatchingCallRef.current = false;
-        setMatchingStatus('searching');
-        Alert.alert(
-          'No Available Learner',
-          onlineRes?.message || 'There are no co-learners online and available to call right now.'
-        );
-        return;
-      }
-
-      const chosenPartner = onlineRes.user;
-      lastCalledPartnerIdRef.current = chosenPartner.id;
-      recentPartnerHistoryRef.current = [
-        chosenPartner.id,
-        ...(recentPartnerHistoryRef.current || []).filter((id) => id !== chosenPartner.id),
-      ].slice(0, 10);
-
-      setMatchingStatus('connecting');
-      setTimeout(() => {
-        setIsMatchingCall(false);
-        isMatchingCallRef.current = false;
-        startCall(chosenPartner, 'audio', { isPracticeCall: true });
-      }, 500);
-    } catch (err) {
-      console.warn('[BYTALK matching error]', err);
-      setIsMatchingCall(false);
-      isMatchingCallRef.current = false;
-      setMatchingStatus('searching');
-      Alert.alert(
-        'Connection Notice',
-        'Could not search for online co-learners right now. Please check your connection and try again.'
-      );
-    }
+    await runHttpRandomFallback();
   };
 
   const handleCancelPracticeMatch = () => {
@@ -1215,7 +1478,15 @@ function App() {
       clearTimeout(matchingTimeoutRef.current);
       matchingTimeoutRef.current = null;
     }
-    socketRef.current?.emit('practice:cancel');
+    if (practiceReceiverTimeoutRef.current) {
+      clearTimeout(practiceReceiverTimeoutRef.current);
+      practiceReceiverTimeoutRef.current = null;
+    }
+    if (practiceAutoAcceptTimerRef.current) {
+      clearTimeout(practiceAutoAcceptTimerRef.current);
+      practiceAutoAcceptTimerRef.current = null;
+    }
+    socketRef.current?.emit('practice:cancel', { matchId: practiceMatchRef.current });
     practiceMatchRef.current = null;
     setIsMatchingCall(false);
     isMatchingCallRef.current = false;
@@ -1223,6 +1494,16 @@ function App() {
     ringtoneManager.stopRinging();
   };
   const [sessionChecking, setSessionChecking] = useState(true);
+  const [splashMinElapsed, setSplashMinElapsed] = useState(false);
+  const [splashDismissed, setSplashDismissed] = useState(false);
+  const [startupError, setStartupError] = useState('');
+  const [startupRetryVersion, setStartupRetryVersion] = useState(0);
+
+  useEffect(() => {
+    setSplashMinElapsed(false);
+    const timer = setTimeout(() => setSplashMinElapsed(true), 950);
+    return () => clearTimeout(timer);
+  }, [startupRetryVersion]);
   const [userId, setUserId] = useState(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -1346,8 +1627,17 @@ function App() {
   const practiceMatchRef = useRef(null);
   const matchingTimeoutRef = useRef(null);
   const practiceAutoAcceptTimerRef = useRef(null);
+  const practiceReceiverTimeoutRef = useRef(null);
+  const nameRef = useRef(name);
+  const emailRef = useRef(email);
+  const speakerEnabledRef = useRef(speakerEnabled);
+  const callCompletionRef = useRef(callCompletion);
   selectedRef.current = selected;
   userIdRef.current = userId;
+  nameRef.current = name;
+  emailRef.current = email;
+  speakerEnabledRef.current = speakerEnabled;
+  callCompletionRef.current = callCompletion;
   screenRef.current = screen;
   callRef.current = call;
   partnersRef.current = partners;
@@ -2001,9 +2291,7 @@ function App() {
   }
 
   function hasMessageEntitlement(partner = selected) {
-    if (isPaidSubscriber()) return true;
-    if (partner && checkIsFriend(partner)) return true;
-    return false;
+    return isPaidSubscriber() && Boolean(partner && checkIsFriend(partner));
   }
 
   async function openSubscription() {
@@ -2197,14 +2485,24 @@ function App() {
 
   function openConversation(partner) {
     const isFriend = checkIsFriend(partner);
-    if (!isFriend && !hasMessageEntitlement(partner)) {
+    if (!isFriend) {
       Alert.alert(
-        'Subscription Required',
-        'Direct 1-on-1 messaging is a BYTALK Premium feature. Upgrade your plan to chat with any user, or add them as a friend to chat for free!',
+        'Friends Only',
+        'Private messaging is only allowed between accepted friends. Send a friend request first.',
         [
-          { text: 'Upgrade to PRO', onPress: () => openSubscription() },
-          { text: 'Add as Friend', onPress: () => handleSendFriendRequest(partner) },
           { text: 'Cancel', style: 'cancel' },
+          { text: 'Add as Friend', onPress: () => handleSendFriendRequest(partner) },
+        ]
+      );
+      return;
+    }
+    if (!isPaidSubscriber()) {
+      Alert.alert(
+        'Subscribe to continue',
+        'An active BYTALK PRO subscription is required to start private chat. Please subscribe to continue.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Subscribe to continue', onPress: () => openSubscription() },
         ]
       );
       return;
@@ -2214,25 +2512,6 @@ function App() {
     setChatError('');
     setMessageBanner(null);
     setScreen('chat');
-
-    // If opening Mr. Tayo Ade (matching referral screenshot), seed initial dialogue
-    if (partner.id === 'sample-1' || partner.name === 'Mr. Tayo Ade' || partner.displayName === 'Mr. Tayo Ade') {
-      const sampleDialogue = [
-        { id: 'm1', from: partner.id, to: userId, text: 'I need you to help me with the file.', at: new Date(Date.now() - 3600000).toISOString() },
-        { id: 'm2', from: userId, to: partner.id, text: 'Which of the file? The one you gave me yesterday?', at: new Date(Date.now() - 3500000).toISOString(), readAt: new Date().toISOString() },
-        { id: 'm3', from: partner.id, to: userId, text: 'No. The case file for the field project we proposed last week', at: new Date(Date.now() - 3400000).toISOString() },
-        { id: 'm4', from: partner.id, to: userId, text: "Welcome, we're glad to see you here.", at: new Date(Date.now() - 3300000).toISOString() },
-        { id: 'm5', from: userId, to: partner.id, text: 'I think the file is either with the Accountant or the supervisor. I will ask both of them.', at: new Date(Date.now() - 3200000).toISOString(), readAt: new Date().toISOString() },
-        { id: 'm6', from: partner.id, to: userId, text: 'Oh great! Thank you. I look forward to a positive response.', at: new Date(Date.now() - 3100000).toISOString() },
-        { id: 'm7', from: userId, to: partner.id, text: 'You are welcome.', at: new Date(Date.now() - 3000000).toISOString(), readAt: new Date().toISOString() },
-        { id: 'm8', from: partner.id, to: userId, text: 'Good morning. Any update?', at: new Date(Date.now() - 600000).toISOString() },
-        { id: 'm9', from: userId, to: partner.id, text: "Good morning, Mr. Tayo. I'll help create a dialogue between the accountant and the supervisor on the situation of the warehouse.", at: new Date(Date.now() - 300000).toISOString(), readAt: new Date().toISOString() },
-      ];
-      setMessages((prev) => {
-        const withoutPartner = prev.filter((m) => !(m.from === partner.id || m.to === partner.id));
-        return [...sampleDialogue, ...withoutPartner];
-      });
-    }
   }
 
   async function requestNotificationPermission() {
@@ -2465,9 +2744,14 @@ function App() {
       clearTimeout(practiceAutoAcceptTimerRef.current);
       practiceAutoAcceptTimerRef.current = null;
     }
+    if (practiceReceiverTimeoutRef.current) {
+      clearTimeout(practiceReceiverTimeoutRef.current);
+      practiceReceiverTimeoutRef.current = null;
+    }
+    practiceMatchRef.current = null;
     setPendingCallFriendRemoval(null);
     const currentCall = callRef.current;
-    if (!currentCall || callCompletion) return;
+    if (!currentCall || callCompletionRef.current) return;
     if (callExitTimerRef.current) clearTimeout(callExitTimerRef.current);
     const endedAt = details.endedAt || new Date().toISOString();
     const connectedAt = currentCall.connectedAt ? Date.parse(currentCall.connectedAt) : NaN;
@@ -2579,7 +2863,6 @@ function App() {
       Alert.alert('Sign in required', 'Sign in before starting a private call.');
       return;
     }
-<<<<<<< HEAD
     // Requirement: Only users with an active paid subscription can initiate direct voice and video calls
     if (!options.isPracticeCall && !isPaidSubscriber()) {
       Alert.alert(
@@ -2592,6 +2875,11 @@ function App() {
       );
       return;
     }
+    if (options.isPracticeCall && !isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
+      setSubscriptionError('Your free audio-call time has ended. Upgrade to keep calling learners.');
+      await openSubscription();
+      return;
+    }
 
     // Requirement: Allow calls only between accepted friends (unless verified opt-in practice call)
     if (!options.isPracticeCall) {
@@ -2602,18 +2890,6 @@ function App() {
           'Voice and video calls are allowed only between accepted friends. Please connect as friends first.',
           [{ text: 'OK' }]
         );
-=======
-    const isFriend = checkIsFriend(partner);
-    if (!isPaidSubscriber() && !(type === 'audio' && (isFriend || getFreeTrialSecondsRemaining() > 0))) {
-      setSubscriptionError('An active subscription is required to call other co-learners.');
-      await openSubscription();
-      return;
-    }
-    if (!isFriend) {
-      if (type === 'video' && !hasVideoEntitlement()) {
-        setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
-        await openSubscription();
->>>>>>> origin/main
         return;
       }
     }
@@ -2730,6 +3006,10 @@ function App() {
       ringtoneManager.stopRinging();
       releaseCallMedia();
       updateCall(null);
+      if (options.isPracticeCall) {
+        socketRef.current?.emit('practice:cancel', { matchId: options.matchId || practiceMatchRef.current });
+        practiceMatchRef.current = null;
+      }
       if (error.code === 'video_plan_required' || error.code === 'subscription_required') {
         setSubscriptionError(error.message);
         setScreen('premium');
@@ -2750,10 +3030,15 @@ function App() {
 
   async function acceptCall(opts = {}) {
     stopSpeech();
+    ringtoneManager.unlockAudio();
     ringtoneManager.stopRinging();
     if (practiceAutoAcceptTimerRef.current) {
       clearTimeout(practiceAutoAcceptTimerRef.current);
       practiceAutoAcceptTimerRef.current = null;
+    }
+    if (practiceReceiverTimeoutRef.current) {
+      clearTimeout(practiceReceiverTimeoutRef.current);
+      practiceReceiverTimeoutRef.current = null;
     }
     const callId = opts.incomingCallId || callRef.current?.id;
     const callType = opts.incomingType || callRef.current?.type || 'audio';
@@ -2790,9 +3075,15 @@ function App() {
       clearTimeout(practiceAutoAcceptTimerRef.current);
       practiceAutoAcceptTimerRef.current = null;
     }
+    if (practiceReceiverTimeoutRef.current) {
+      clearTimeout(practiceReceiverTimeoutRef.current);
+      practiceReceiverTimeoutRef.current = null;
+    }
     const incoming = callRef.current;
     if (!incoming?.id) {
-      finishCallLocally('Ended', 'Call disconnected');
+      socketRef.current?.emit('practice:cancel', { matchId: incoming?.matchId || practiceMatchRef.current });
+      practiceMatchRef.current = null;
+      finishCallLocally('Ended', 'Call cancelled');
       return;
     }
     let notice = '';
@@ -2826,6 +3117,10 @@ function App() {
     let active = true;
 
     async function restoreSession() {
+      if (active) {
+        setStartupError('');
+        setSessionChecking(true);
+      }
       try {
         const [token, expiryStr, savedUserStr] = await Promise.all([
           authStorage.getItem(SESSION_TOKEN_KEY),
@@ -2879,6 +3174,7 @@ function App() {
             setSubscription(meRes.subscription);
           }
           await authStorage.setItem(SESSION_USER_KEY, JSON.stringify(meRes.user));
+          setStartupError('');
           setScreen('home');
           setActiveBottomTab('home');
         } else {
@@ -2886,10 +3182,13 @@ function App() {
           setScreen('welcome');
         }
       } catch (err) {
-        // Backend validation failed (expired, revoked, or server unavailable)
-        if (active) {
+        if (!active) return;
+        // Clear session only on explicit auth invalidation; surface retryable error on network outages
+        if (err?.status === 401 || err?.status === 403) {
           await clearSession();
           setScreen('welcome');
+        } else {
+          setStartupError(err?.message || 'Unable to connect to BYTALK server. Please try again.');
         }
       } finally {
         if (active) setSessionChecking(false);
@@ -2904,7 +3203,7 @@ function App() {
       socketRef.current?.emit('typing:stop', { to: selected.id });
       if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     };
-  }, []);
+  }, [startupRetryVersion]);
 
   useEffect(() => {
     if (sessionChecking) return undefined;
@@ -3016,14 +3315,21 @@ function App() {
       });
       socket.on('presence:update', ({ userId: changedId, online }) => {
         console.log('[BYTALK presence] update', { userId: changedId, online });
-        setPartners((previous) => previous.map((partner) => String(partner.id) === String(changedId) ? { ...partner, online } : partner));
-        setSelected((previous) => String(previous.id) === String(changedId) ? { ...previous, online } : previous);
+        const cid = String(changedId || '');
+        const matchUser = (u) => u && (String(u.id || u._id || '') === cid || String(u.name || '') === cid);
+        setPartners((previous) => previous.map((partner) => matchUser(partner) ? { ...partner, online } : partner));
+        setFriendsList((previous) => previous.map((friend) => matchUser(friend) ? { ...friend, online } : friend));
+        setConversations((previous) => previous.map((c) => matchUser(c?.user) ? { ...c, user: { ...c.user, online } } : c));
+        setSelected((previous) => matchUser(previous) ? { ...previous, online } : previous);
       });
       socket.on('presence:state', (onlineUserIds) => {
         const online = new Set((onlineUserIds || []).map(String));
         console.log('[BYTALK presence] snapshot', { count: online.size });
-        setPartners((previous) => previous.map((partner) => ({ ...partner, online: online.has(String(partner.id)) })));
-        setSelected((previous) => previous.id ? { ...previous, online: online.has(String(previous.id)) } : previous);
+        const isOnlineUser = (u) => Boolean(u && (online.has(String(u.id || '')) || online.has(String(u._id || '')) || online.has(String(u.name || ''))));
+        setPartners((previous) => previous.map((partner) => ({ ...partner, online: isOnlineUser(partner) })));
+        setFriendsList((previous) => previous.map((friend) => ({ ...friend, online: isOnlineUser(friend) })));
+        setConversations((previous) => previous.map((c) => c?.user ? { ...c, user: { ...c.user, online: isOnlineUser(c.user) } } : c));
+        setSelected((previous) => previous.id ? { ...previous, online: isOnlineUser(previous) } : previous);
       });
       socket.on('typing:update', ({ from, typing: isTyping }) => {
         if (from === selectedRef.current.id) setTyping(Boolean(isTyping));
@@ -3036,6 +3342,10 @@ function App() {
         if (practiceAutoAcceptTimerRef.current) {
           clearTimeout(practiceAutoAcceptTimerRef.current);
           practiceAutoAcceptTimerRef.current = null;
+        }
+        if (practiceReceiverTimeoutRef.current) {
+          clearTimeout(practiceReceiverTimeoutRef.current);
+          practiceReceiverTimeoutRef.current = null;
         }
         if (callRef.current?.id === incoming.callId && callRef.current?.status === 'Connected') return;
         const peer = partnersRef.current.find((partner) => String(partner.id) === String(incoming.caller?.id)) || incoming.caller;
@@ -3058,16 +3368,6 @@ function App() {
         setScreen('call');
         ringtoneManager.startRinging({ direction: 'incoming' });
         notifyIncomingCall(incoming);
-
-        if (isPractice) {
-          practiceAutoAcceptTimerRef.current = setTimeout(() => {
-            practiceAutoAcceptTimerRef.current = null;
-            if (callRef.current?.id === incoming.callId && callRef.current?.status === 'Ringing') {
-              console.log('[BYTALK practice] auto-accepting practice call');
-              acceptCall({ incomingCallId: incoming.callId, incomingType: incoming.type || 'audio' });
-            }
-          }, 500);
-        }
       });
       socket.on('call:accepted', ({ callId }) => {
         console.log('[BYTALK call] call accepted', { callId, userId });
@@ -3075,6 +3375,10 @@ function App() {
         if (practiceAutoAcceptTimerRef.current) {
           clearTimeout(practiceAutoAcceptTimerRef.current);
           practiceAutoAcceptTimerRef.current = null;
+        }
+        if (practiceReceiverTimeoutRef.current) {
+          clearTimeout(practiceReceiverTimeoutRef.current);
+          practiceReceiverTimeoutRef.current = null;
         }
         if (peerRef.current) peerRef.current.callId = callId;
         if (pendingIceByCallRef.current[callId]) {
@@ -3139,6 +3443,10 @@ function App() {
           clearTimeout(matchingTimeoutRef.current);
           matchingTimeoutRef.current = null;
         }
+        if (practiceReceiverTimeoutRef.current) {
+          clearTimeout(practiceReceiverTimeoutRef.current);
+          practiceReceiverTimeoutRef.current = null;
+        }
         setIsMatchingCall(false);
         isMatchingCallRef.current = false;
         ringtoneManager.stopRinging();
@@ -3153,14 +3461,21 @@ function App() {
             peer: partner,
             type: 'audio',
             direction: 'incoming',
-            status: 'Ringing',
+            status: 'Connecting',
             isPracticeCall: true,
             matchId,
           };
           callRef.current = initialConnecting;
           updateCall(initialConnecting);
           setScreen('call');
-          ringtoneManager.startRinging({ direction: 'incoming' });
+          practiceReceiverTimeoutRef.current = setTimeout(() => {
+            practiceReceiverTimeoutRef.current = null;
+            if (callRef.current && !callRef.current.id && callRef.current.matchId === matchId) {
+              socketRef.current?.emit('practice:cancel', { matchId });
+              practiceMatchRef.current = null;
+              finishCallLocally('Ended', 'Matched partner did not connect in time. Please try again.');
+            }
+          }, 12000);
         }
       });
       socket.on('practice:cancelled', (payload) => {
@@ -3173,7 +3488,13 @@ function App() {
           clearTimeout(practiceAutoAcceptTimerRef.current);
           practiceAutoAcceptTimerRef.current = null;
         }
+        if (practiceReceiverTimeoutRef.current) {
+          clearTimeout(practiceReceiverTimeoutRef.current);
+          practiceReceiverTimeoutRef.current = null;
+        }
         setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
+        setMatchingStatus('searching');
         ringtoneManager.stopRinging();
         practiceMatchRef.current = null;
         if (callRef.current?.isPracticeCall && callRef.current?.status !== 'Connected') {
@@ -3973,13 +4294,17 @@ function App() {
   async function send(attachmentOverride = null) {
     const attach = attachmentOverride || pendingAttachment;
     if (!draft.trim() && !attach) return;
-    if (!hasMessageEntitlement(selected)) {
+    if (!checkIsFriend(selected)) {
+      Alert.alert('Friends Only', 'Private messaging is only allowed between accepted friends.');
+      return;
+    }
+    if (!isPaidSubscriber()) {
       Alert.alert(
-        'Subscription Required',
-        'Direct messaging is a BYTALK Premium feature. Upgrade your plan to send messages, photos, and files, or add them as a friend to chat for free!',
+        'Subscribe to continue',
+        'An active BYTALK PRO subscription is required to send private messages. Please subscribe to continue.',
         [
           { text: 'Cancel', style: 'cancel' },
-          { text: 'View Plans', onPress: openSubscription },
+          { text: 'Subscribe to continue', onPress: openSubscription },
         ]
       );
       return;
@@ -3997,30 +4322,6 @@ function App() {
     setDraft('');
     setPendingAttachment(null);
     setShowEmojiPicker(false);
-
-    // If chatting with sample partner from referral design, append locally
-    if (selected.id && String(selected.id).startsWith('sample-')) {
-      const sampleMsg = {
-        id: 'msg-' + Date.now(),
-        from: userId,
-        to: selected.id,
-        text,
-        attachmentType: attach?.type || null,
-        attachmentUrl: attach?.data
-          ? `data:application/pdf;base64,${attach.data}`
-          : attach?.url || null,
-        attachmentName: attach?.name || null,
-        attachmentSize: attach?.size || null,
-        at: new Date().toISOString(),
-        readAt: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, sampleMsg]);
-      setConversations((previous) => {
-        const entry = { user: selected, latestMessage: sampleMsg, unreadCount: 0 };
-        return [entry, ...previous.filter((item) => item.user.id !== selected.id)];
-      });
-      return;
-    }
 
     try {
       const result = await request('messages', {
@@ -4688,16 +4989,24 @@ function App() {
     }
   }, [screen, call, callCompletion]);
 
-  if (sessionChecking) {
+  if (!splashDismissed || sessionChecking || startupError) {
     return (
-      <SafeAreaView style={[styles.safeArea, { justifyContent: 'center', alignItems: 'center' }]}>
-        <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
-        <View style={{ alignItems: 'center' }}>
-          <Text style={{ fontSize: 38, fontWeight: '900', color: COLORS.primary, marginBottom: 14 }}>BT</Text>
-          <ActivityIndicator size="large" color={COLORS.primary} />
-          <Txt color={COLORS.textSecondary} size={13} style={{ marginTop: 12 }}>Restoring session...</Txt>
-        </View>
-      </SafeAreaView>
+      <LaunchSplashScreen
+        startupError={startupError}
+        isReadyToExit={!sessionChecking && !startupError && splashMinElapsed}
+        onExitComplete={() => setSplashDismissed(true)}
+        onRetry={() => {
+          setSplashDismissed(false);
+          setStartupRetryVersion((v) => v + 1);
+        }}
+        onContinueToLogin={async () => {
+          setStartupError('');
+          setSessionChecking(false);
+          setSplashDismissed(true);
+          await clearSession();
+          setScreen('welcome');
+        }}
+      />
     );
   }
 
@@ -4712,7 +5021,7 @@ function App() {
           {/* Top unified header on main screens (Images 1 & 4) */}
           {!['welcome', 'login', 'register', 'onboard', 'level', 'call', 'call-complete', 'profile', 'premium', 'aiPractice', 'messages', 'chat'].includes(screen) && (
             <TopBar
-              user={{ displayName: name || 'Prateek Pawar', streak: streak || 0, profilePhotoUrl: avatarUrl }}
+              user={{ displayName: name || 'Learner', streak: streak || 0, profilePhotoUrl: avatarUrl }}
               userStats={{ streak: streak || 0 }}
               currentScreen={screen}
               onPressBack={() => {
@@ -4745,7 +5054,6 @@ function App() {
               onPressHistory={() => setShowHistoryModal(true)}
               isPro={aiPracticeIsPro}
               freeCreditsRemaining={aiFreeCreditsRemaining}
-              request={request}
               apiBaseUrl={API}
             />
           )}
@@ -4808,7 +5116,7 @@ function App() {
               user={{
                 displayName: name,
                 name,
-                email: email || 'pratikumeshpawar@gmail.com',
+                email: email || '',
                 profilePhotoUrl: avatarUrl,
                 gender: profileGender,
               }}
@@ -4878,6 +5186,7 @@ function App() {
 
           {/* SCREEN 1: WELCOME SCREEN */}
           {screen === 'welcome' && (
+            <Animated.View style={{ flex: 1, opacity: authFadeAnim, transform: [{ translateY: authSlideAnim }] }}>
             <ScrollView
               contentContainerStyle={[
                 styles.welcomeScrollContainer,
@@ -4954,6 +5263,7 @@ function App() {
                 </View>
               </View>
             </ScrollView>
+            </Animated.View>
           )}
 
           {/* SCREEN 2: LOGIN SCREEN */}
@@ -5581,12 +5891,8 @@ function App() {
                       return (
                         <View key={req.id || user.id} style={styles.discoverRequestItem}>
                           <View style={styles.discoverRequestUser}>
-                            <View style={[styles.avatarCircle, { width: 42, height: 42, backgroundColor: '#FFE4E6' }]}>
-                              {user.avatarUrl || user.profilePhotoUrl ? (
-                                <Image source={{ uri: user.avatarUrl || user.profilePhotoUrl }} style={styles.partnerAvatarImage} />
-                              ) : (
-                                <Txt size={17} bold color="#E11D48">{uName.trim().charAt(0).toUpperCase()}</Txt>
-                              )}
+                            <View style={[styles.avatarCircle, { width: 42, height: 42, backgroundColor: '#FFE4E6', overflow: 'hidden' }]}>
+                              {renderSafeAvatar(user.avatarUrl || user.profilePhotoUrl, uName, styles.partnerAvatarImage, 20)}
                             </View>
                             <View style={{ flex: 1, marginLeft: 10 }}>
                               <Txt bold size={14} color={navy}>{uName}</Txt>
@@ -5750,17 +6056,11 @@ function App() {
                                   >
                                     {/* Profile Photo / Avatar with Online Dot */}
                                     <View style={styles.convAvatarContainer}>
-                                      {partner.avatarUrl || partner.profilePhotoUrl ? (
-                                        <Image
-                                          source={{ uri: partner.avatarUrl || partner.profilePhotoUrl }}
-                                          style={styles.convAvatarImg}
-                                        />
-                                      ) : (
-                                        <View style={[styles.convAvatarImg, styles.convAvatarFallback]}>
-                                          <Text style={styles.convAvatarInitial}>
-                                            {(partner.displayName || partner.name || 'F').trim().charAt(0).toUpperCase()}
-                                          </Text>
-                                        </View>
+                                      {renderSafeAvatar(
+                                        partner.avatarUrl || partner.profilePhotoUrl,
+                                        partner.displayName || partner.name || 'Friend',
+                                        styles.convAvatarImg,
+                                        22
                                       )}
                                       {/* Online/Offline Status Indicator */}
                                       <View style={[styles.convStatusDot, partner.online ? styles.convStatusOnline : styles.convStatusOffline]} />
@@ -5894,12 +6194,8 @@ function App() {
                             return (
                               <View key={p.id} style={styles.partnerCard}>
                                 <View style={styles.partnerInfoRow}>
-                                  <View style={[styles.avatarCircle, { backgroundColor: '#FFE0D3' }]}>
-                                    {p.avatarUrl ? (
-                                      <Image source={{ uri: p.avatarUrl }} style={styles.partnerAvatarImage} />
-                                    ) : (
-                                      <Txt size={18} bold color={orange}>{(p.displayName || p.name || '?').charAt(0).toUpperCase()}</Txt>
-                                    )}
+                                  <View style={[styles.avatarCircle, { backgroundColor: '#FFE0D3', overflow: 'hidden' }]}>
+                                    {renderSafeAvatar(p.avatarUrl || p.profilePhotoUrl, p.displayName || p.name || '?', styles.partnerAvatarImage, 20)}
                                   </View>
                                   <View style={{ flex: 1, marginLeft: 12 }}>
                                     <Txt bold size={15}>{p.displayName || p.name}</Txt>
@@ -5963,10 +6259,12 @@ function App() {
                   activeOpacity={0.7}
                 >
                   <View style={styles.msgConvAvatarBox}>
-                    <Image
-                      source={{ uri: getPartnerAvatarUrl(partner) }}
-                      style={styles.msgConvAvatar}
-                    />
+                    {renderSafeAvatar(
+                      partner.avatarUrl || partner.profilePhotoUrl,
+                      partner.displayName || partner.name || 'Friend',
+                      styles.msgConvAvatar,
+                      22
+                    )}
                     {partner.online && <View style={styles.msgOnlineDot} />}
                   </View>
 
@@ -6105,10 +6403,12 @@ function App() {
                 </TouchableOpacity>
 
                 <View style={styles.chatHeaderUser}>
-                  <Image
-                    source={{ uri: getPartnerAvatarUrl(selected) }}
-                    style={styles.chatHeaderAvatar}
-                  />
+                  {renderSafeAvatar(
+                    selected.avatarUrl || selected.profilePhotoUrl,
+                    selected.displayName || selected.name || 'Friend',
+                    styles.chatHeaderAvatar,
+                    18
+                  )}
                   <View style={{ marginLeft: 10, flex: 1 }}>
                     <Text style={styles.chatHeaderName} numberOfLines={1}>
                       {selected.displayName || selected.name}
@@ -6612,7 +6912,7 @@ function App() {
                 </View>
               </View>
 
-              {/* Submit Button */}
+              {/* Submit & Next Partner Buttons */}
               <TouchableOpacity
                 onPress={() => {
                   submitCallFeedback();
@@ -6623,6 +6923,19 @@ function App() {
               >
                 <Text style={styles.postCallSubmitBtnText}>Submit</Text>
               </TouchableOpacity>
+              {callCompletion.isPracticeCall && (
+                <TouchableOpacity
+                  onPress={() => {
+                    submitCallFeedback();
+                    leaveCallCompletion();
+                    setTimeout(() => handleStartRandomMatch(), 150);
+                  }}
+                  style={[styles.postCallSubmitBtn, { backgroundColor: '#16A34A', marginTop: 10 }]}
+                  activeOpacity={0.88}
+                >
+                  <Text style={styles.postCallSubmitBtnText}>Find Next Learner</Text>
+                </TouchableOpacity>
+              )}
             </ScrollView>
           )}
 
@@ -6642,7 +6955,7 @@ function App() {
               {/* Hidden CallAudio to play remote audio */}
               <CallAudio stream={remoteStream} />
 
-              {/* INCOMING CALL SCREEN: Displays prominent Accept & Disconnect options for all calls */}
+              {/* INCOMING CALL SCREEN: Displays prominent Accept & Decline options for all calls */}
               {call.direction === 'incoming' && (call.status === 'Ringing' || call.status === 'Calling') ? (
                 <View style={[
                   styles.incomingCallFullContainer,
@@ -6655,55 +6968,51 @@ function App() {
                     styles.incomingCallerCard,
                     { marginTop: viewportHeight < 600 ? 0 : 40 },
                   ]}>
-                    <View style={[
-                      styles.incomingAvatarWrapper,
-                      viewportHeight < 420 && styles.compactIncomingAvatar,
-                    ]}>
-                      <Image
-                        source={{
-                          uri: call.peer?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + (call.peer?.name || 'Learner'),
-                        }}
-                        style={[
-                          styles.incomingAvatarImage,
-                          viewportHeight < 420 && styles.compactIncomingAvatarImage,
-                        ]}
-                      />
+                    <View style={{ alignItems: 'center', justifyContent: 'center' }}>
+                      <PulsingCallHalo size={viewportHeight < 420 ? 104 : 150} color="rgba(99, 102, 241, 0.28)" />
+                      <View style={[
+                        styles.incomingAvatarWrapper,
+                        viewportHeight < 420 && styles.compactIncomingAvatar,
+                      ]}>
+                        {renderSafeAvatar(
+                          call.peer?.avatarUrl || call.peer?.profilePhotoUrl,
+                          call.peer?.name || 'Co-learner',
+                          [
+                            styles.incomingAvatarImage,
+                            viewportHeight < 420 && styles.compactIncomingAvatarImage,
+                          ],
+                          44
+                        )}
+                      </View>
                     </View>
                     <Text style={styles.incomingCallerTitle}>
                       {call.peer?.name || 'Co-learner'}
                     </Text>
                     <Text style={styles.incomingCallSubtitle}>
-                      {call.isPracticeCall ? 'Practice Match Found!' : `Incoming ${call.type === 'video' ? 'Video' : 'Audio'} Call...`}
+                      {call.isPracticeCall ? 'Incoming Practice Call...' : `Incoming ${call.type === 'video' ? 'Video' : 'Audio'} Call...`}
                     </Text>
                     <Text style={styles.incomingMetaText}>
                       {call.peer?.country || 'Global'} • {call.peer?.level || 'Intermediate'}
                     </Text>
-                    {call.isPracticeCall && (
-                      <View style={{ marginTop: 12, paddingHorizontal: 14, paddingVertical: 5, borderRadius: 14, backgroundColor: '#EEF2FF', borderWidth: 1, borderColor: '#C7D2FE' }}>
-                        <Text style={{ fontSize: 11, color: '#4F46E5', fontWeight: '700' }}>
-                          Connecting automatically in 8s or tap Accept
-                        </Text>
-                      </View>
-                    )}
                   </View>
 
-                  {/* Prominent Action Buttons: Disconnect & Accept */}
+                  {/* Prominent Action Buttons: Decline & Accept */}
                   <View style={[
                     styles.incomingCallActionRow,
                     { maxWidth: 460, paddingHorizontal: viewportWidth < 380 ? 10 : 30 },
                   ]}>
-                    {/* Disconnect Button (Red) */}
+                    {/* Decline Button (Red) */}
                     <TouchableOpacity
                       onPress={rejectCall}
                       style={styles.incomingActionBtnItem}
                       activeOpacity={0.8}
                       accessibilityRole="button"
-                      accessibilityLabel="Disconnect Call"
+                      accessibilityLabel="Decline Call"
                     >
                       <View style={styles.incomingDisconnectCircle}>
                         <Ionicons name="call" size={30} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
                       </View>
-                      <Text style={styles.incomingDisconnectLabel}>Disconnect</Text>
+                      <Text style={styles.incomingDisconnectLabel}>Decline</Text>
                     </TouchableOpacity>
 
                     {/* Accept Button (Green) */}
@@ -6736,12 +7045,12 @@ function App() {
                     ) : (
                       <View style={styles.videoPlaceholderContainer}>
                         <View style={styles.videoPlaceholderAvatarBorder}>
-                          <Image
-                            source={{
-                              uri: call.peer?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + (call.peer?.name || 'Srihari'),
-                            }}
-                            style={styles.videoPlaceholderAvatarImg}
-                          />
+                          {renderSafeAvatar(
+                            call.peer?.avatarUrl || call.peer?.profilePhotoUrl,
+                            call.peer?.name || 'Co-learner',
+                            styles.videoPlaceholderAvatarImg,
+                            36
+                          )}
                         </View>
                         <Text style={styles.videoPlaceholderName}>
                           {call.peer?.name || 'Co-learner'}
@@ -6951,14 +7260,14 @@ function App() {
                 {/* Left: User Profile (Oliver style from reference image) */}
                 <View style={[styles.refUserCol, viewportWidth < 370 && styles.compactRefUserCol]}>
                   <View style={[styles.refAvatarWrapper, viewportWidth < 370 && styles.compactRefAvatarWrapper]}>
-                    <Image
-                      source={{
-                        uri: avatarUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=Oliver&top=shortFlat&clothingColor=blue01',
-                      }}
-                      style={[styles.refAvatarImg, viewportWidth < 370 && styles.compactRefAvatarImg]}
-                    />
+                    {renderSafeAvatar(
+                      avatarUrl,
+                      name || 'You',
+                      [styles.refAvatarImg, viewportWidth < 370 && styles.compactRefAvatarImg],
+                      30
+                    )}
                   </View>
-                  <Text style={styles.refUserName} numberOfLines={1}>{name || 'Oliver'}</Text>
+                  <Text style={styles.refUserName} numberOfLines={1}>{name || 'You'}</Text>
                   <Text style={styles.refUserLevel}>Level : {level ? (String(level).includes('Level') ? String(level).replace(/Level\s*:\s*/i, '').trim() : String(level)) : '1'}</Text>
                 </View>
 
@@ -7034,22 +7343,22 @@ function App() {
                   </View>
                 </View>
 
-                {/* Right: Partner Profile (sarah style from reference image) */}
+                {/* Right: Partner Profile */}
                 <View style={[styles.refUserCol, viewportWidth < 370 && styles.compactRefUserCol]}>
                   <View style={[
                     styles.refAvatarWrapper,
                     viewportWidth < 370 && styles.compactRefAvatarWrapper,
                     call.peer?.isPro && { borderColor: '#F59E0B', borderWidth: 2 },
                   ]}>
-                    <Image
-                      source={{
-                        uri: call.peer?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + (call.peer?.name || 'sarah') + '&clothingColor=yellow',
-                      }}
-                      style={[styles.refAvatarImg, viewportWidth < 370 && styles.compactRefAvatarImg]}
-                    />
+                    {renderSafeAvatar(
+                      call.peer?.avatarUrl || call.peer?.profilePhotoUrl,
+                      call.peer?.name || 'Co-learner',
+                      [styles.refAvatarImg, viewportWidth < 370 && styles.compactRefAvatarImg],
+                      30
+                    )}
                   </View>
                   <Text style={styles.refUserName} numberOfLines={1}>
-                    {call.peer?.isPro ? '👑 ' : ''}{call.peer?.name || 'sarah'}
+                    {call.peer?.isPro ? '👑 ' : ''}{call.peer?.name || 'Co-learner'}
                   </Text>
                   <Text style={styles.refUserLevel}>Level : {call.peer?.level ? (String(call.peer.level).includes('Level') ? String(call.peer.level).replace(/Level\s*:\s*/i, '').trim() : String(call.peer.level)) : '1'}</Text>
                 </View>
@@ -7284,12 +7593,12 @@ function App() {
           {call && call.direction === 'incoming' && (call.status === 'Ringing' || call.status === 'Calling') && !callCompletion && screen !== 'call' && screen !== 'call-complete' && (
             <View style={styles.incomingCallTopBanner}>
               <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 10 }}>
-                <Image
-                  source={{
-                    uri: call.peer?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + (call.peer?.name || 'Learner'),
-                  }}
-                  style={styles.incomingBannerAvatar}
-                />
+                {renderSafeAvatar(
+                  call.peer?.avatarUrl || call.peer?.profilePhotoUrl,
+                  call.peer?.name || 'Co-learner',
+                  styles.incomingBannerAvatar,
+                  20
+                )}
                 <View style={{ marginLeft: 10, flex: 1 }}>
                   <Text style={styles.incomingBannerName} numberOfLines={1}>{call.peer?.name || 'Co-learner'}</Text>
                   <Text style={styles.incomingBannerSub}>Incoming {call.type === 'video' ? 'video' : 'voice'} call...</Text>
@@ -7300,7 +7609,7 @@ function App() {
                   onPress={rejectCall}
                   style={styles.bannerDeclineBtn}
                   activeOpacity={0.8}
-                  accessibilityLabel="Disconnect incoming call"
+                  accessibilityLabel="Decline incoming call"
                 >
                   <Ionicons name="call" size={18} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
                 </TouchableOpacity>
@@ -7966,12 +8275,11 @@ function App() {
                   const callStatus = item.status ? item.status.charAt(0).toUpperCase() + item.status.slice(1) : 'Ended';
                   return (
                     <View key={item.id} style={styles.callHistoryRow}>
-                      {otherUser?.profilePhotoUrl ? (
-                        <Image source={{ uri: otherUser.profilePhotoUrl }} style={{ width: 38, height: 38, borderRadius: 19 }} />
-                      ) : (
-                        <View style={[styles.avatarCircle, { width: 38, height: 38, backgroundColor: '#FFF0E8' }]}>
-                          <Txt color={orange} bold>{otherUser?.name?.charAt(0)?.toUpperCase() || '?'}</Txt>
-                        </View>
+                      {renderSafeAvatar(
+                        otherUser?.avatarUrl || otherUser?.profilePhotoUrl,
+                        otherUser?.name || '?',
+                        { width: 38, height: 38, borderRadius: 19, backgroundColor: '#FFF0E8' },
+                        18
                       )}
                       <View style={{ flex: 1, marginLeft: 10 }}>
                         <Txt size={13} bold>{otherUser?.name || 'BYTALK user'}</Txt>

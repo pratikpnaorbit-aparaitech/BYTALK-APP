@@ -4,20 +4,12 @@ import {
   canUseAudio,
   canUseVideo,
   canStartSubscribedCall,
-<<<<<<< HEAD
-  entitlementPayload,
-  activeSubscription,
-  getFreeTrialSecondsRemaining,
-  dayKey,
-  FREE_TRIAL_RESET_DELAY_MS,
-=======
   canStartAudioMatch,
   entitlementPayload,
   activeSubscription,
+  getFreeTrialSecondsRemaining,
   dayKey,
   FREE_TRIAL_RESET_DELAY_MS,
-  getFreeTrialSecondsRemaining,
->>>>>>> origin/main
 } from '../src/subscriptions.js';
 
 const today = new Date().toISOString().slice(0, 10);

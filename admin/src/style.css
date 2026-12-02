@@ -68,12 +68,15 @@ nav button.active, nav button:hover {
 main {
   flex: 1;
   min-width: 0;
-  padding: 32px 40px;
+  padding: 28px 32px;
+  overflow-x: hidden;
 }
 header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
   margin-bottom: 24px;
 }
 header h2 {

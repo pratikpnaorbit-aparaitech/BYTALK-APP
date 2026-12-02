@@ -8,15 +8,34 @@ export default function CallAudio({ stream }) {
     const audio = audioRef.current;
     if (!audio) return undefined;
     audio.srcObject = stream || null;
-    if (stream) {
+    let resumeHandler = null;
+    const tryPlay = () => {
+      if (!audio || !audio.srcObject) return;
       const playPromise = audio.play();
       if (playPromise !== undefined) {
         playPromise.catch((error) => {
           console.warn('[BYTALK call] remote audio playback waiting user gesture:', error?.message || 'autoplay denied');
+          if (!resumeHandler && typeof window !== 'undefined') {
+            resumeHandler = () => {
+              audio.play().catch(() => {});
+              window.removeEventListener('pointerdown', resumeHandler);
+              window.removeEventListener('keydown', resumeHandler);
+              resumeHandler = null;
+            };
+            window.addEventListener('pointerdown', resumeHandler, { passive: true });
+            window.addEventListener('keydown', resumeHandler, { passive: true });
+          }
         });
       }
+    };
+    if (stream) {
+      tryPlay();
     }
     return () => {
+      if (resumeHandler && typeof window !== 'undefined') {
+        window.removeEventListener('pointerdown', resumeHandler);
+        window.removeEventListener('keydown', resumeHandler);
+      }
       audio.pause();
       audio.srcObject = null;
     };

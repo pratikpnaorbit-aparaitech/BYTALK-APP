@@ -21,11 +21,7 @@ import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
 import { HomepageCard } from './models/HomepageCard.js';
 import { decodePdfAttachment } from './attachments.js';
-<<<<<<< HEAD
-import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining, resetDailyFreeVoiceIfNeeded, FREE_TRIAL_VOICE_SECONDS } from './subscriptions.js';
-=======
-import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining } from './subscriptions.js';
->>>>>>> origin/main
+import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining, resetDailyFreeVoiceIfNeeded, FREE_TRIAL_VOICE_SECONDS } from './subscriptions.js';
 import { AccessToken } from 'livekit-server-sdk';
 import { generateAiResponse } from './aiService.js';
 import { DEFAULT_HOME_CONTENT, normalizeHomeContent, publishedHomeContent } from './homeContent.js';
@@ -269,6 +265,8 @@ if (!process.env.JWT_SECRET) {
   console.warn('JWT_SECRET is unset; sessions will be invalidated when the server restarts.');
 }
 const FIFTEEN_DAYS_SECONDS = 15 * 24 * 60 * 60; // 15 days in seconds
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'aparaitech';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '12345678';
 const TURN_URLS = (process.env.TURN_URLS || '').split(',').map((url) => url.trim()).filter(Boolean);
 const TURN_SHARED_SECRET = process.env.TURN_SHARED_SECRET || '';
 if (TURN_URLS.length && !TURN_SHARED_SECRET) {
@@ -1010,9 +1008,45 @@ const roomParticipants = new Map();
 const activeCalls = new Map();
 const userCalls = new Map();
 const callTimers = new Map();
+const userUnavailableSet = new Set();
 const practiceMatchQueue = new Map();
 const practiceActiveMatches = new Map();
 const practiceRecentPartners = new Map();
+
+const PRACTICE_MATCH_TTL_MS = 45000;
+
+function isUserAvailableOnline(userId) {
+  const idStr = String(userId || '');
+  if (!idStr) return false;
+  if (userUnavailableSet.has(idStr) || userUnavailableSet.has(idStr.toLowerCase())) return false;
+  return (userSockets.get(idStr)?.size || userSockets.get(idStr.toLowerCase())?.size || 0) > 0;
+}
+
+function pruneStalePracticeMatches() {
+  const now = Date.now();
+  for (const [mId, match] of practiceActiveMatches.entries()) {
+    const hasLiveCall = Array.from(activeCalls.values()).some((c) => c.matchId === mId);
+    if (!hasLiveCall && now - (match.createdAt || 0) > PRACTICE_MATCH_TTL_MS) {
+      practiceActiveMatches.delete(mId);
+    }
+  }
+}
+
+function cancelPracticeMatch(matchId, initiatorIds = [], reason = 'partner_cancelled') {
+  if (!matchId || !practiceActiveMatches.has(matchId)) return;
+  const entry = practiceActiveMatches.get(matchId);
+  const initiatorSet = new Set((initiatorIds || []).filter(Boolean).map((id) => String(id).toLowerCase()));
+  const callerMatches = entry.callerIds?.some((id) => initiatorSet.has(String(id).toLowerCase()))
+    || initiatorSet.has(String(entry.callerId).toLowerCase());
+  const receiverMatches = entry.receiverIds?.some((id) => initiatorSet.has(String(id).toLowerCase()))
+    || initiatorSet.has(String(entry.receiverId).toLowerCase());
+  if (initiatorSet.size > 0 && !callerMatches && !receiverMatches) return;
+  practiceActiveMatches.delete(matchId);
+  const partnerRooms = callerMatches
+    ? (entry.receiverIds || [entry.receiverId])
+    : (entry.callerIds || [entry.callerId]);
+  emitToUserRooms(partnerRooms, 'practice:cancelled', { matchId, reason });
+}
 
 function emitToUser(userId, event, payload) {
   io.to(`user:${String(userId)}`).emit(event, payload);
@@ -2820,7 +2854,7 @@ async function listDiscoverUsers(req, res) {
         languages: [user.nativeLanguage, user.learningLanguage].filter(Boolean),
         level: user.level || '',
         practiceInterests: Array.isArray(user.practiceInterests) ? user.practiceInterests : [],
-        online: (userSockets.get(String(user._id))?.size || 0) > 0,
+        online: isUserAvailableOnline(String(user._id)),
         _matchScore: (
           (user.nativeLanguage && user.nativeLanguage === currentUser?.learningLanguage ? 10 : 0)
           + (user.learningLanguage && user.learningLanguage === currentUser?.nativeLanguage ? 10 : 0)
@@ -2828,7 +2862,7 @@ async function listDiscoverUsers(req, res) {
             ? user.practiceInterests.filter((interest) => currentUser.practiceInterests.includes(interest)).length * 3
             : 0)
           + levelCompatibilityScore(user.level, currentUser?.level)
-          + ((userSockets.get(String(user._id))?.size || 0) > 0 ? 1 : 0)
+          + (isUserAvailableOnline(String(user._id)) ? 1 : 0)
         ),
       };
     })
@@ -2956,51 +2990,6 @@ app.get('/api/practice/history', requireAuth, async (req, res) => {
       });
     }
 
-    if (formatted.length === 0) {
-      // Default initial history matching Screenshot 3
-      return res.json({
-        ok: true,
-        history: [
-          {
-            id: 'hist_1',
-            partnerId: 'user_raj',
-            partnerName: 'Raj',
-            partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Raj&mouth=smile&eyes=happy',
-            isPro: false,
-            dateText: 'Nov 20, 5:28 PM',
-            durationText: '57secs',
-            durationSeconds: 57,
-            isIncoming: true,
-            status: 'completed',
-          },
-          {
-            id: 'hist_2',
-            partnerId: 'user_shubham',
-            partnerName: 'Shubham',
-            partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Shubham&clothingColor=blue01',
-            isPro: true,
-            dateText: 'Nov 20, 5:27 PM',
-            durationText: '36secs',
-            durationSeconds: 36,
-            isIncoming: false,
-            status: 'completed',
-          },
-          {
-            id: 'hist_3',
-            partnerId: 'user_lg',
-            partnerName: 'Lg',
-            partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Lg&skinColor=darkBrown',
-            isPro: true,
-            dateText: 'Nov 20, 5:26 PM',
-            durationText: '17secs',
-            durationSeconds: 17,
-            isIncoming: false,
-            status: 'completed',
-          },
-        ],
-      });
-    }
-
     res.json({ ok: true, history: formatted });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -3013,7 +3002,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
     const currentUserId = String(req.authenticatedUser.id);
 
     const currentUser = await User.findById(currentUserId).lean();
-    if (!canUseAudio(currentUser)) {
+    if (!isPaidSubscriber(currentUser) && !canUseAudio(currentUser)) {
       return res.json({
         ok: false,
         code: 'subscription_required',
@@ -3023,6 +3012,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
     if (userCalls.has(currentUserId)) {
       return res.json({ ok: false, message: 'You are already on a call.' });
     }
+    pruneStalePracticeMatches();
     const excludedIds = new Set(
       String(req.query.exclude || '')
         .split(',')
@@ -3033,7 +3023,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
 
     const onlineUserIds = [];
     for (const [uId, sockets] of userSockets.entries()) {
-      if (String(uId) !== currentUserId && mongoose.isValidObjectId(uId) && sockets && sockets.size > 0) {
+      if (String(uId) !== currentUserId && mongoose.isValidObjectId(uId) && sockets && sockets.size > 0 && isUserAvailableOnline(uId)) {
         onlineUserIds.push(uId);
       }
     }
@@ -3052,7 +3042,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
       });
     }
 
-    const audioEligibleUsers = onlineUsers.filter((user) => canStartAudioMatch(currentUser, user));
+    const audioEligibleUsers = onlineUsers.filter((user) => canStartAudioMatch(currentUser, user) || isPaidSubscriber(user) || canUseAudio(user));
     if (audioEligibleUsers.length === 0) {
       return res.json({
         ok: false,
@@ -3062,11 +3052,12 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
     }
 
     const blockedUsers = new Set((currentUser?.blockedUsers || []).map(String));
-    const eligibleUsers = audioEligibleUsers.filter((user) =>
-      !userCalls.has(String(user._id))
-      && !blockedUsers.has(String(user._id))
-      && !(user.blockedUsers || []).some((blockedId) => String(blockedId) === currentUserId)
-    );
+    const eligibleUsers = audioEligibleUsers.filter((user) => {
+      const uid = String(user._id);
+      if (uid === currentUserId || userCalls.has(uid) || !isUserAvailableOnline(uid)) return false;
+      if (blockedUsers.has(uid) || (user.blockedUsers || []).some((blockedId) => String(blockedId) === currentUserId)) return false;
+      return !Array.from(practiceActiveMatches.values()).some((m) => m.callerId === uid || m.receiverId === uid);
+    });
     const freshUsers = eligibleUsers.filter((user) => !excludedIds.has(String(user._id)));
     const matchCandidates = freshUsers.length > 0
       ? freshUsers
@@ -3161,7 +3152,7 @@ app.get('/api/friends', requireAuth, async (req, res) => {
           return {
             ...pub,
             avatarUrl: pub.profilePhotoUrl || u.avatarUrl || null,
-            online: Boolean((userSockets.get(String(u._id || u.id))?.size || 0) > 0),
+            online: isUserAvailableOnline(String(u._id || u.id)),
           };
         }
         return {
@@ -3203,7 +3194,7 @@ app.get('/api/friends', requireAuth, async (req, res) => {
               avatarUrl: pub.profilePhotoUrl || fromUser?.avatarUrl || null,
               country: fromUser?.country || '',
               level: fromUser?.level || 'Beginner',
-              online: Boolean((userSockets.get(String(fromUser._id || fromUser.id))?.size || 0) > 0),
+              online: isUserAvailableOnline(String(fromUser._id || fromUser.id)),
             }
           : { id: p.requesterId, name: 'Co-learner', displayName: 'Co-learner', avatarUrl: null, country: '', level: 'Beginner', online: false },
         createdAt: p.createdAt,
@@ -3349,41 +3340,9 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
       }
     }
 
-    // Create target if not found
+    // Reject unknown targets instead of fabricating fake users
     if (!target) {
-      const learnerName = targetName || targetUserId || 'Co-learner';
-      const cleanEmail = learnerName.toLowerCase().replace(/[^a-z0-9]/g, '') + '@bytalk.practice';
-      target = await User.findOne({ email: cleanEmail }).lean();
-      if (!target) {
-        try {
-          const created = await User.create({
-            email: cleanEmail,
-            passwordHash: hashPassword('PracticePass123!'),
-            name: learnerName,
-            displayName: learnerName,
-            country: 'Global',
-            nativeLanguage: 'English',
-            learningLanguage: 'English',
-            level: 'Intermediate',
-            profilePhotoUrl: 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(learnerName),
-          });
-          target = created.toObject();
-        } catch (cErr) {
-          const fallbackEmail = `${learnerName.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now()}@bytalk.practice`;
-          const created = await User.create({
-            email: fallbackEmail,
-            passwordHash: hashPassword('PracticePass123!'),
-            name: learnerName,
-            displayName: learnerName,
-            country: 'Global',
-            nativeLanguage: 'English',
-            learningLanguage: 'English',
-            level: 'Intermediate',
-            profilePhotoUrl: 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(learnerName),
-          });
-          target = created.toObject();
-        }
-      }
+      return res.status(404).json({ error: 'Co-learner account not found.' });
     }
 
     const actualTargetId = String(target._id || target.id);
@@ -3441,15 +3400,14 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
             },
             message: (sender?.displayName || sender?.name || 'A co-learner') + ' sent you a friend request!',
           };
-          targetIds.forEach((tId) => emitToUser(tId, 'friend:request', requestPayload));
-          if (target.name) emitToUser(String(target.name).toLowerCase(), 'friend:request', requestPayload);
+          emitToUserRooms(targetIds, 'friend:request', requestPayload);
 
           return res.json({ ok: true, isPending: true, requestId: String(existing._id), message: 'Friend request already sent to ' + (target.displayName || target.name || 'this co-learner') + '!' });
         } else {
           existing.status = 'accepted';
           await existing.save();
 
-          emitToUser(existing.requesterId, 'friend:accepted', {
+          emitToUserRooms(targetIds, 'friend:accepted', {
             userId: currentUserId,
             name: sender?.displayName || sender?.name || 'Co-learner',
             displayName: sender?.displayName || sender?.name || 'Co-learner',
@@ -3457,7 +3415,7 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
             message: (sender?.displayName || sender?.name || 'Co-learner') + ' accepted your friend request!',
           });
 
-          emitToUser(currentUserId, 'friend:accepted', {
+          emitToUserRooms(senderIds, 'friend:accepted', {
             userId: actualTargetId,
             name: target.displayName || target.name || 'Co-learner',
             displayName: target.displayName || target.name || 'Co-learner',
@@ -3485,8 +3443,7 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
         },
         message: (sender?.displayName || sender?.name || 'A co-learner') + ' sent you a friend request!',
       };
-      targetIds.forEach((tId) => emitToUser(tId, 'friend:request', existingRequestPayload));
-      if (target.name) emitToUser(String(target.name).toLowerCase(), 'friend:request', existingRequestPayload);
+      emitToUserRooms(targetIds, 'friend:request', existingRequestPayload);
 
       return res.json({ ok: true, requestId: String(existing._id), message: 'Friend request sent successfully!' });
     }
@@ -3512,8 +3469,7 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
       },
       message: (sender?.displayName || sender?.name || 'A co-learner') + ' sent you a friend request!',
     };
-    targetIds.forEach((tId) => emitToUser(tId, 'friend:request', newRequestPayload));
-    if (target.name) emitToUser(String(target.name).toLowerCase(), 'friend:request', newRequestPayload);
+    emitToUserRooms(targetIds, 'friend:request', newRequestPayload);
 
     res.json({
       ok: true,
@@ -3610,7 +3566,7 @@ app.post('/api/friends/accept', requireAuth, async (req, res) => {
         avatarUrl: req.authenticatedUser?.profilePhotoUrl || null,
         message: (req.authenticatedUser?.displayName || req.authenticatedUser?.name || 'Your friend') + ' accepted your friend request!',
       };
-      otherIds.forEach((oId) => emitToUser(oId, 'friend:accepted', acceptedPayloadForSender));
+      emitToUserRooms(otherIds, 'friend:accepted', acceptedPayloadForSender);
 
       const acceptedPayloadForCurrent = {
         userId: otherId,
@@ -3619,7 +3575,7 @@ app.post('/api/friends/accept', requireAuth, async (req, res) => {
         avatarUrl: otherUser?.profilePhotoUrl || null,
         message: 'You and ' + (otherUser?.displayName || otherUser?.name || 'your friend') + ' are now friends!',
       };
-      myIds.forEach((mId) => emitToUser(mId, 'friend:accepted', acceptedPayloadForCurrent));
+      emitToUserRooms(myIds, 'friend:accepted', acceptedPayloadForCurrent);
     }
 
     res.json({ ok: true, message: 'Friend request accepted!' });
@@ -4028,7 +3984,7 @@ app.post('/api/messages', requireAuth, async (req, res) => {
     recipientUser?.name,
   ].filter(Boolean)));
 
-  // Check if sender is a paid subscriber OR accepted friends with recipient
+  // Private chat requires both accepted friendship and an active subscription on the initiating sender
   const areFriends = await Friendship.exists({
     status: 'accepted',
     $or: [
@@ -4037,10 +3993,16 @@ app.post('/api/messages', requireAuth, async (req, res) => {
     ],
   });
 
-  if (!areFriends && !isPaidSubscriber(req.authenticatedUser)) {
+  if (!isPaidSubscriber(req.authenticatedUser)) {
     return res.status(403).json({
-      error: 'Messaging is available for friends and PRO subscribers. Add this co-learner as a friend to chat for free, or upgrade to PRO.',
-      code: 'SUBSCRIPTION_REQUIRED',
+      error: 'An active BYTALK subscription is required to send private messages. Please subscribe to continue.',
+      code: 'subscription_required',
+    });
+  }
+  if (!areFriends) {
+    return res.status(403).json({
+      error: 'Private chat is available only between accepted friends. Send a friend request first.',
+      code: 'friends_only',
     });
   }
 
@@ -4223,9 +4185,9 @@ app.get('/api/messages/conversations', requireAuth, async (req, res) => {
       }
 
       const isOnline = Boolean(
-        (userDoc && userSockets.get(String(userDoc._id || userDoc.id))?.size) ||
-        (userDoc?.name && userSockets.get(String(userDoc.name).toLowerCase())?.size) ||
-        userSockets.get(key)?.size
+        (userDoc && isUserAvailableOnline(String(userDoc._id || userDoc.id))) ||
+        (userDoc?.name && isUserAvailableOnline(String(userDoc.name).toLowerCase())) ||
+        isUserAvailableOnline(key)
       );
 
       const pub = userDoc ? publicUser(userDoc) : null;
@@ -4484,7 +4446,71 @@ app.get('/api/stats', async (req, res) => {
   }
 });
 
-// ADMIN API ENDPOINTS
+// ADMIN API ENDPOINTS & AUTHENTICATION
+function requireAdminAuth(req, res, next) {
+  if (req.method === 'POST' && req.path === '/login') {
+    return next();
+  }
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Admin authentication required.' });
+  }
+  const token = authHeader.slice(7).trim();
+  try {
+    const decoded = verifyToken(token);
+    if (!decoded || decoded.role !== 'admin') {
+      return res.status(401).json({ error: 'Admin privileges required.' });
+    }
+    req.admin = { username: decoded.username || ADMIN_USERNAME };
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired admin session.' });
+  }
+}
+
+app.use('/api/admin', requireAdminAuth);
+
+app.post('/api/admin/login', (req, res) => {
+  const rawUser = typeof req.body?.username === 'string'
+    ? req.body.username
+    : (typeof req.body?.email === 'string' ? req.body.email : '');
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const candidateUser = rawUser.trim().toLowerCase();
+  const expectedUser = ADMIN_USERNAME.trim().toLowerCase();
+
+  if (!candidateUser || !password) {
+    return res.status(400).json({ error: 'Admin username and password are required.' });
+  }
+
+  const userMatch = candidateUser === expectedUser;
+  const passBuf = Buffer.from(password, 'utf8');
+  const expectedPassBuf = Buffer.from(ADMIN_PASSWORD, 'utf8');
+  const passMatch = passBuf.length === expectedPassBuf.length
+    && crypto.timingSafeEqual(passBuf, expectedPassBuf);
+
+  if (!userMatch || !passMatch) {
+    return res.status(401).json({ error: 'Invalid admin username or password.' });
+  }
+
+  const token = signToken({ role: 'admin', username: ADMIN_USERNAME }, { expiresIn: '24h' });
+  auditLogs.unshift({
+    id: `aud-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    actor: ADMIN_USERNAME,
+    eventType: 'ADMIN_LOGIN',
+    target: 'Admin Console',
+  });
+  return res.json({
+    ok: true,
+    token,
+    admin: { username: ADMIN_USERNAME, role: 'admin' },
+  });
+});
+
+app.get('/api/admin/me', (req, res) => {
+  res.json({ ok: true, admin: req.admin });
+});
+
 app.post('/api/admin/home-card-images', async (req, res) => {
   let image;
   try {
@@ -4604,6 +4630,67 @@ app.patch('/api/admin/users/:userId/status', async (req, res) => {
   }
 });
 
+app.delete('/api/admin/users/:userId', async (req, res) => {
+  try {
+    const userId = String(req.params.userId || '').trim();
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const user = await User.findById(userId).lean();
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const userIdentifiers = Array.from(new Set([
+      userId,
+      String(user._id),
+      user.name,
+      user.displayName,
+      user.email,
+    ].filter(Boolean).map(String)));
+
+    emitToUserRooms(userIdentifiers, 'user:status_updated', {
+      status: 'suspended',
+      message: 'Your account has been deleted by administration.',
+    });
+
+    userIdentifiers.forEach((id) => {
+      practiceMatchQueue.delete(id);
+      userUnavailableSet.add(id);
+      userUnavailableSet.add(id.toLowerCase());
+    });
+    for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+      if (userIdentifiers.includes(String(mEntry.callerId)) || userIdentifiers.includes(String(mEntry.receiverId))) {
+        cancelPracticeMatch(mId, userIdentifiers, 'partner_offline');
+      }
+    }
+
+    await Promise.all([
+      User.findByIdAndDelete(userId),
+      Friendship.deleteMany({ $or: [{ user1: userId }, { user2: userId }] }),
+      Message.deleteMany({ $or: [{ from: userId }, { to: userId }] }),
+      CallHistory.deleteMany({ $or: [{ callerId: userId }, { calleeId: userId }] }),
+      SubscriptionEvent.deleteMany({ userId }),
+    ]);
+
+    store.users = (store.users || []).filter((su) => String(su.id) !== userId && String(su._id) !== userId);
+    store.messages = (store.messages || []).filter((m) => String(m.from) !== userId && String(m.to) !== userId);
+    save();
+
+    auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actor: req.admin?.username || 'Admin',
+      eventType: 'USER_DELETED',
+      target: `${user.name} (${user.email})`,
+    });
+
+    res.json({ ok: true, deletedUserId: userId, message: 'User deleted permanently.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/admin/subscriptions', async (req, res) => {
   try {
     const subscribers = await User.find({
@@ -4627,6 +4714,8 @@ app.get('/api/admin/subscriptions', async (req, res) => {
         status = (!u.subscriptionExpiresAt || new Date(u.subscriptionExpiresAt) > new Date()) ? 'active' : 'expired';
       }
 
+      const eventId = u.subscriptionProviderPurchaseId || ('sub_' + String(u._id).slice(-8));
+      const eventDate = u.subscriptionStartedAt || u.createdAt;
       return {
         id: 'sub-' + u._id,
         userId: String(u._id),
@@ -4635,9 +4724,11 @@ app.get('/api/admin/subscriptions', async (req, res) => {
         plan: u.subscriptionDuration || (u.subscriptionPlan === 'basic' ? '1 Month Basic' : u.subscriptionPlan === 'plus' ? 'BYTALK Plus' : '3 Months Pro'),
         planId: u.subscriptionPlan || 'pro',
         provider: u.subscriptionProvider || 'razorpay',
-        purchaseId: u.subscriptionProviderPurchaseId || ('sub_' + String(u._id).slice(-8)),
+        purchaseId: eventId,
+        providerEventId: eventId,
         amount: u.subscriptionAmount || (u.subscriptionPlan === 'basic' ? 199 : 524.3),
-        startedAt: u.subscriptionStartedAt || u.createdAt,
+        startedAt: eventDate,
+        createdAt: eventDate,
         expiresAt: u.subscriptionExpiresAt,
         status,
       };
@@ -4664,8 +4755,10 @@ app.get('/api/admin/subscriptions', async (req, res) => {
           planId: ev.planId || 'pro',
           provider: ev.provider || 'razorpay',
           purchaseId: ev.eventId,
+          providerEventId: ev.eventId,
           amount: ev.amount || 0,
           startedAt: ev.receivedAt,
+          createdAt: ev.receivedAt,
           expiresAt: null,
           status: ev.status, // 'failed' or 'pending'
         });
@@ -5446,8 +5539,38 @@ io.on('connection', (socket) => {
   });
 
   socket.emit('presence:state', [...userSockets.entries()]
-    .filter(([, connectedSockets]) => connectedSockets.size > 0)
+    .filter(([connectedUserId, connectedSockets]) => connectedSockets.size > 0 && !userUnavailableSet.has(String(connectedUserId)))
     .map(([connectedUserId]) => connectedUserId));
+
+  socket.on('presence:set_online', ({ online } = {}, acknowledge = () => {}) => {
+    const isAvailable = online !== false;
+    const altId = socket.data.altUserId ? String(socket.data.altUserId) : null;
+    if (isAvailable) {
+      userUnavailableSet.delete(userId);
+      userUnavailableSet.delete(String(userId).toLowerCase());
+      if (altId) {
+        userUnavailableSet.delete(altId);
+        userUnavailableSet.delete(altId.toLowerCase());
+      }
+    } else {
+      userUnavailableSet.add(userId);
+      userUnavailableSet.add(String(userId).toLowerCase());
+      if (altId) {
+        userUnavailableSet.add(altId);
+        userUnavailableSet.add(altId.toLowerCase());
+      }
+      practiceMatchQueue.delete(userId);
+      if (altId) practiceMatchQueue.delete(altId);
+      for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+        if (mEntry.callerId === userId || mEntry.receiverId === userId || (altId && (mEntry.callerId === altId || mEntry.receiverId === altId))) {
+          cancelPracticeMatch(mId, userKeys, 'partner_offline');
+        }
+      }
+    }
+    const onlineState = isAvailable && (userSockets.get(userId)?.size || 0) > 0;
+    io.emit('presence:update', { userId, online: onlineState });
+    if (typeof acknowledge === 'function') acknowledge({ ok: true, online: onlineState });
+  });
 
   socket.on('room:join', ({ roomId } = {}, acknowledge = () => {}) => {
     const room = getRoom(roomId);
@@ -5537,8 +5660,38 @@ io.on('connection', (socket) => {
         return;
       }
 
-      // If user is already on a call
-      if (userCalls.has(userId) || (socket.data.altUserId && userCalls.has(socket.data.altUserId))) {
+      // Searching makes learner available online
+      userUnavailableSet.delete(userId);
+      userUnavailableSet.delete(String(userId).toLowerCase());
+      if (socket.data.altUserId) {
+        userUnavailableSet.delete(String(socket.data.altUserId));
+        userUnavailableSet.delete(String(socket.data.altUserId).toLowerCase());
+      }
+
+      pruneStalePracticeMatches();
+
+      const selfIds = Array.from(new Set([
+        userId,
+        socket.data.altUserId,
+        userDoc?._id ? String(userDoc._id) : null,
+        userDoc?.id ? String(userDoc.id) : null,
+        userDoc?.name,
+        userDoc?.displayName,
+        userDoc?.email,
+      ].filter(Boolean).map(String)));
+
+      // Prune stale finished calls
+      const selfInCall = selfIds.some((id) => {
+        const cId = userCalls.get(id);
+        if (!cId) return false;
+        const c = activeCalls.get(cId);
+        if (!c || ['ended', 'rejected', 'missed', 'failed'].includes(c.status)) {
+          userCalls.delete(id);
+          return false;
+        }
+        return true;
+      });
+      if (selfInCall) {
         if (typeof acknowledge === 'function') {
           acknowledge({ error: 'You are already on an active call.' });
         }
@@ -5547,8 +5700,7 @@ io.on('connection', (socket) => {
 
       // Check if self is already reserved in an active connecting practice match
       const isSelfReserved = Array.from(practiceActiveMatches.values()).some((m) =>
-        m.callerId === userId || m.receiverId === userId ||
-        (socket.data.altUserId && (m.callerId === socket.data.altUserId || m.receiverId === socket.data.altUserId))
+        selfIds.includes(String(m.callerId)) || selfIds.includes(String(m.receiverId))
       );
       if (isSelfReserved) {
         if (typeof acknowledge === 'function') {
@@ -5558,52 +5710,75 @@ io.on('connection', (socket) => {
       }
 
       // Remove self from queue if already waiting
-      practiceMatchQueue.delete(userId);
-      if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
+      selfIds.forEach((id) => practiceMatchQueue.delete(id));
 
-      // Search for an eligible partner in the queue (pure random pairing, no gender filter)
-      let matchedCandidate = null;
+      // Collect eligible partners in queue (random pairing, avoiding immediate repeat if alternatives exist)
+      const selfBlockedSet = new Set((userDoc?.blockedUsers || []).map((b) => String(b).toLowerCase()));
       const recentPartners = practiceRecentPartners.get(userId) || new Set();
+      const nonRecentEligible = [];
+      const fallbackEligible = [];
 
       for (const [candidateId, entry] of practiceMatchQueue.entries()) {
-        if (candidateId === userId || (socket.data.altUserId && candidateId === socket.data.altUserId)) continue;
+        if (selfIds.includes(String(candidateId))) continue;
 
-        // Verify candidate socket is still connected
-        const candidateSockets = userSockets.get(candidateId) || userSockets.get(candidateId.toLowerCase());
-        if (!candidateSockets || candidateSockets.size === 0) {
+        const candidateSocketAlive = entry.socketId
+          ? io.sockets.sockets.has(entry.socketId)
+          : isUserAvailableOnline(candidateId);
+        if (!candidateSocketAlive || !isUserAvailableOnline(candidateId)) {
           practiceMatchQueue.delete(candidateId);
           continue;
         }
 
-        // Verify candidate is not on call
-        if (userCalls.has(candidateId)) {
+        const candidateIds = Array.from(new Set([
+          candidateId,
+          entry.userDoc?._id ? String(entry.userDoc._id) : null,
+          entry.userDoc?.id ? String(entry.userDoc.id) : null,
+          entry.userDoc?.name,
+          entry.userDoc?.displayName,
+          entry.userDoc?.email,
+        ].filter(Boolean).map(String)));
+
+        const candidateInCall = candidateIds.some((id) => {
+          const cId = userCalls.get(id);
+          if (!cId) return false;
+          const c = activeCalls.get(cId);
+          if (!c || ['ended', 'rejected', 'missed', 'failed'].includes(c.status)) {
+            userCalls.delete(id);
+            return false;
+          }
+          return true;
+        });
+        if (candidateInCall) {
           practiceMatchQueue.delete(candidateId);
           continue;
         }
 
-        // Verify candidate is not already reserved in another active practice match
         const isCandidateReserved = Array.from(practiceActiveMatches.values()).some((m) =>
-          m.callerId === candidateId || m.receiverId === candidateId ||
-          (entry.userDoc?._id && (m.callerId === String(entry.userDoc._id) || m.receiverId === String(entry.userDoc._id)))
+          candidateIds.includes(String(m.callerId)) || candidateIds.includes(String(m.receiverId))
         );
         if (isCandidateReserved) {
           practiceMatchQueue.delete(candidateId);
           continue;
         }
 
-        // Check blocks
-        if (userDoc?.blockedUsers?.some((b) => String(b) === candidateId) || entry.userDoc?.blockedUsers?.some((b) => String(b) === userId)) {
+        const candidateBlockedSet = new Set((entry.userDoc?.blockedUsers || []).map((b) => String(b).toLowerCase()));
+        const isBlockedByMe = candidateIds.some((id) => selfBlockedSet.has(id.toLowerCase()));
+        const isBlockedByCandidate = selfIds.some((id) => candidateBlockedSet.has(id.toLowerCase()));
+        if (isBlockedByMe || isBlockedByCandidate) {
           continue;
         }
 
-        // Avoid immediate rematch if other options might exist
-        if (recentPartners.has(candidateId) && practiceMatchQueue.size > 1) {
-          continue;
+        if (recentPartners.has(candidateId)) {
+          fallbackEligible.push(entry);
+        } else {
+          nonRecentEligible.push(entry);
         }
+      }
 
-        matchedCandidate = entry;
-        practiceMatchQueue.delete(candidateId);
-        break;
+      const pool = nonRecentEligible.length > 0 ? nonRecentEligible : fallbackEligible;
+      const matchedCandidate = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+      if (matchedCandidate) {
+        practiceMatchQueue.delete(matchedCandidate.userId);
       }
 
       if (matchedCandidate) {
@@ -5611,34 +5786,43 @@ io.on('connection', (socket) => {
         const matchId = 'match_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
         const candidateId = matchedCandidate.userId;
 
-        // Update recent partners for both
         if (!practiceRecentPartners.has(userId)) practiceRecentPartners.set(userId, new Set());
         practiceRecentPartners.get(userId).add(candidateId);
         if (!practiceRecentPartners.has(candidateId)) practiceRecentPartners.set(candidateId, new Set());
         practiceRecentPartners.get(candidateId).add(userId);
 
-        // Determine caller vs receiver:
-        // If one is PRO and one is Free, designate the PRO user as caller so invitation passes smoothly
         const isUserPaid = isPaidSubscriber(userDoc);
         const isCandidatePaid = isPaidSubscriber(matchedCandidate.userDoc);
         let activeCallerId = userId;
         let activeReceiverId = candidateId;
         let callerUserDoc = userDoc;
         let receiverUserDoc = matchedCandidate.userDoc;
+        let callerRooms = selfIds;
+        let receiverRooms = Array.from(new Set([
+          candidateId,
+          matchedCandidate.userDoc?._id ? String(matchedCandidate.userDoc._id) : null,
+          matchedCandidate.userDoc?.id ? String(matchedCandidate.userDoc.id) : null,
+          matchedCandidate.userDoc?.name,
+          matchedCandidate.userDoc?.email,
+        ].filter(Boolean).map(String)));
 
         if (!isUserPaid && isCandidatePaid) {
           activeCallerId = candidateId;
           activeReceiverId = userId;
           callerUserDoc = matchedCandidate.userDoc;
           receiverUserDoc = userDoc;
+          const tmpRooms = callerRooms;
+          callerRooms = receiverRooms;
+          receiverRooms = tmpRooms;
         }
 
-        // Reserve both users together in practiceActiveMatches so no 3rd user can interfere
         practiceActiveMatches.set(matchId, {
           matchId,
           sessionId: matchId,
           callerId: activeCallerId,
           receiverId: activeReceiverId,
+          callerIds: callerRooms,
+          receiverIds: receiverRooms,
           status: 'connecting',
           createdAt: Date.now(),
         });
@@ -5663,15 +5847,14 @@ io.on('connection', (socket) => {
           isPro: isPaidSubscriber(callerUserDoc),
         };
 
-        // Notify both sockets using the same session ID
-        emitToUser(activeCallerId, 'practice:matched', {
+        emitToUserRooms(callerRooms, 'practice:matched', {
           matchId,
           sessionId: matchId,
           role: 'caller',
           partner: partnerForCaller,
         });
 
-        emitToUser(activeReceiverId, 'practice:matched', {
+        emitToUserRooms(receiverRooms, 'practice:matched', {
           matchId,
           sessionId: matchId,
           role: 'receiver',
@@ -5682,7 +5865,6 @@ io.on('connection', (socket) => {
           acknowledge({ ok: true, matched: true, matchId, sessionId: matchId, partner: userId === activeCallerId ? partnerForCaller : partnerForReceiver });
         }
       } else {
-        // NO MATCH YET -> add to queue
         practiceMatchQueue.set(userId, {
           userId,
           socketId: socket.id,
@@ -5690,7 +5872,7 @@ io.on('connection', (socket) => {
           joinedAt: Date.now(),
         });
 
-        emitToUser(userId, 'practice:searching', { status: 'searching' });
+        emitToUserRooms(selfIds, 'practice:searching', { status: 'searching' });
         if (typeof acknowledge === 'function') {
           acknowledge({ ok: true, matched: false, status: 'searching' });
         }
@@ -5703,21 +5885,21 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('practice:cancel', ({ } = {}, acknowledge = () => {}) => {
+  socket.on('practice:cancel', ({ matchId } = {}, acknowledge = () => {}) => {
     practiceMatchQueue.delete(userId);
     if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
 
-    // If an active match was pending connection, clean it up and notify partner
+    if (matchId && practiceActiveMatches.has(matchId)) {
+      cancelPracticeMatch(matchId, userKeys, 'partner_cancelled');
+    }
     for (const [mId, mEntry] of practiceActiveMatches.entries()) {
       if (mEntry.callerId === userId || mEntry.receiverId === userId ||
           (socket.data.altUserId && (mEntry.callerId === socket.data.altUserId || mEntry.receiverId === socket.data.altUserId))) {
-        practiceActiveMatches.delete(mId);
-        const partnerId = (mEntry.callerId === userId || mEntry.callerId === socket.data.altUserId) ? mEntry.receiverId : mEntry.callerId;
-        emitToUser(partnerId, 'practice:cancelled', { matchId: mId, reason: 'partner_cancelled' });
+        cancelPracticeMatch(mId, userKeys, 'partner_cancelled');
       }
     }
 
-    emitToUser(userId, 'practice:cancelled', { status: 'cancelled' });
+    emitToUserRooms(userKeys, 'practice:cancelled', { status: 'cancelled' });
     if (typeof acknowledge === 'function') acknowledge({ ok: true });
   });
 
@@ -5753,39 +5935,36 @@ io.on('connection', (socket) => {
       return;
     }
 
-<<<<<<< HEAD
-=======
-    const callerCallId = canonicalCallUserId(callerDoc, userId);
-    const calleeCallId = canonicalCallUserId(calleeDoc, to);
+    const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
+    const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
+    const callerCallId = canonicalCallUserId(callerDoc, userId) || String(callerDoc?._id || userId);
+    const calleeCallId = canonicalCallUserId(calleeDoc, to) || String(calleeDoc?._id || to);
     if (!callerCallId || !calleeCallId) {
       acknowledge({ error: 'Could not resolve call participants' });
       return;
     }
 
->>>>>>> origin/main
-    const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
-    const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
-    const callerCallId = canonicalCallUserId(callerDoc, userId) || String(callerDoc?._id || userId);
-    const calleeCallId = canonicalCallUserId(calleeDoc, to) || String(calleeDoc?._id || to);
-
     // Check blocks
     if (callerDoc?.blockedUsers?.some((b) => calleeIds.includes(String(b))) || calleeDoc?.blockedUsers?.some((b) => callerIds.includes(String(b)))) {
+      if (isPracticeCall && matchId) cancelPracticeMatch(matchId, callerIds, 'call_failed');
       acknowledge({ error: 'Calling is unavailable for this user.' });
       return;
     }
 
+    const activeMatchEntry = practiceActiveMatches.get(matchId);
     const isPracticeMatch = Boolean(
       isPracticeCall &&
       matchId &&
-      practiceActiveMatches.has(matchId) &&
-      (practiceActiveMatches.get(matchId).callerId === callerCallId || callerIds.includes(practiceActiveMatches.get(matchId).callerId)) &&
-      (practiceActiveMatches.get(matchId).receiverId === calleeCallId || calleeIds.includes(practiceActiveMatches.get(matchId).receiverId))
+      activeMatchEntry &&
+      (activeMatchEntry.callerId === callerCallId || callerIds.includes(activeMatchEntry.callerId) || (activeMatchEntry.callerIds || []).some((id) => callerIds.includes(id))) &&
+      (activeMatchEntry.receiverId === calleeCallId || calleeIds.includes(activeMatchEntry.receiverId) || (activeMatchEntry.receiverIds || []).some((id) => calleeIds.includes(id)))
     );
 
     // Requirement: Only users with an active paid subscription can initiate voice and video calls (applies to expired subscriptions)
     // For verified practice calls, allow active paid subscribers OR learners with daily free trial remaining.
     const isCallerAllowed = isPracticeMatch ? (isPaidSubscriber(callerDoc) || canUseAudio(callerDoc)) : isPaidSubscriber(callerDoc);
     if (!isCallerAllowed) {
+      if (isPracticeCall && matchId) cancelPracticeMatch(matchId, callerIds, 'subscription_required');
       acknowledge({
         error: 'An active BYTALK PRO subscription is required to initiate voice and video calls. Please subscribe to continue.',
         code: 'subscription_required',
@@ -5802,9 +5981,9 @@ io.on('connection', (socket) => {
       ],
     });
 
-<<<<<<< HEAD
     // Requirement: Calls allowed only between accepted friends (or verified practice match)
     if (!isFriendshipAccepted && !isPracticeMatch) {
+      if (isPracticeCall && matchId) cancelPracticeMatch(matchId, callerIds, 'call_failed');
       acknowledge({
         error: 'Calls are allowed only between accepted friends. Please connect as friends first.',
         code: 'friends_only',
@@ -5814,55 +5993,17 @@ io.on('connection', (socket) => {
 
     // Check online status across all callee ID variants
     const isOnline = calleeIds.some((id) => (userSockets.get(String(id).toLowerCase())?.size || userSockets.get(String(id))?.size || 0) > 0);
-    if (!isOnline) {
+    const calleeAvailable = isOnline && (isPracticeMatch || calleeIds.some((id) => isUserAvailableOnline(id)));
+    if (!isOnline || !calleeAvailable) {
       console.log(`Call invite rejected: recipient ${to} is offline.`);
+      if (isPracticeCall && matchId) cancelPracticeMatch(matchId, callerIds, 'partner_offline');
       acknowledge({ error: 'This person is offline' });
       return;
-=======
-    if (type === 'audio') {
-      if (!isFriendshipAccepted && !canUseAudio(callerDoc)) {
-        acknowledge({
-          error: 'Your 10-minute free trial has ended. Please purchase a subscription to continue speaking practice.',
-          code: 'subscription_required',
-        });
-        return;
-      }
-      if (!isFriendshipAccepted && !canUseAudio(calleeDoc)) {
-        acknowledge({
-          error: 'This learner has no audio-call time available right now.',
-          code: 'recipient_subscription_required',
-        });
-        return;
-      }
-    }
-
-    // Video calls: allowed if friends, or test mode, or active Pro subscription
-    let restrictedForRecipient = false;
-    if (type === 'video') {
-      if (!isFriendshipAccepted && !canStartSubscribedCall(callerDoc, calleeDoc)) {
-        const callerHasSubscription = isPaidSubscriber(callerDoc);
-        acknowledge({
-          error: callerHasSubscription
-            ? 'This co-learner needs an active subscription before you can call them.'
-            : 'An active subscription is required to make video calls.',
-          code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
-        });
-        return;
-      }
-      const canCallerVideo = isFriendshipAccepted || TEST_ENTITLEMENTS_ENABLED || (callerDoc && canUseVideo(callerDoc));
-      if (!canCallerVideo) {
-        acknowledge({
-          error: 'Video calling requires an active PRO subscription.',
-          code: 'video_plan_required',
-        });
-        return;
-      }
-      restrictedForRecipient = !isFriendshipAccepted && !TEST_ENTITLEMENTS_ENABLED && Boolean(calleeDoc && !canUseVideo(calleeDoc));
->>>>>>> origin/main
     }
 
     // Requirement: Video calls require active Plus or Pro plan (Basic plan is voice-only)
     if (type === 'video' && !canUseVideo(callerDoc)) {
+      if (isPracticeCall && matchId) cancelPracticeMatch(matchId, callerIds, 'call_failed');
       acknowledge({
         error: 'Video calling requires an active Plus or Pro subscription. Please upgrade your plan.',
         code: 'video_plan_required',
@@ -5875,7 +6016,7 @@ io.on('connection', (socket) => {
         const existingCallId = userCalls.get(String(id));
         if (!existingCallId) return false;
         const existingCall = activeCalls.get(existingCallId);
-        if (!existingCall || existingCall.status === 'ended' || existingCall.status === 'rejected' || existingCall.status === 'missed') {
+        if (!existingCall || existingCall.status === 'ended' || existingCall.status === 'rejected' || existingCall.status === 'missed' || existingCall.status === 'failed') {
           userCalls.delete(String(id));
           return false;
         }
@@ -5886,6 +6027,7 @@ io.on('connection', (socket) => {
     const callerInCall = checkAndPruneInCall(callerIds);
     const calleeInCall = checkAndPruneInCall(calleeIds);
     if (callerInCall || calleeInCall) {
+      if (isPracticeCall && matchId) cancelPracticeMatch(matchId, callerIds, 'partner_busy');
       acknowledge({ error: 'One of you is already on another call' });
       return;
     }
@@ -6106,9 +6248,7 @@ io.on('connection', (socket) => {
     for (const [mId, mEntry] of practiceActiveMatches.entries()) {
       if (mEntry.callerId === userId || mEntry.receiverId === userId ||
           (socket.data.altUserId && (mEntry.callerId === socket.data.altUserId || mEntry.receiverId === socket.data.altUserId))) {
-        practiceActiveMatches.delete(mId);
-        const partnerId = (mEntry.callerId === userId || mEntry.callerId === socket.data.altUserId) ? mEntry.receiverId : mEntry.callerId;
-        emitToUser(partnerId, 'practice:cancelled', { matchId: mId, reason: 'partner_offline' });
+        cancelPracticeMatch(mId, userKeys, 'partner_offline');
       }
     }
 
@@ -6121,6 +6261,12 @@ io.on('connection', (socket) => {
       }
     });
     if (!userSockets.get(userId)?.size) {
+      userUnavailableSet.delete(userId);
+      userUnavailableSet.delete(String(userId).toLowerCase());
+      if (socket.data.altUserId) {
+        userUnavailableSet.delete(String(socket.data.altUserId));
+        userUnavailableSet.delete(String(socket.data.altUserId).toLowerCase());
+      }
       io.emit('presence:update', { userId, online: false });
     }
 

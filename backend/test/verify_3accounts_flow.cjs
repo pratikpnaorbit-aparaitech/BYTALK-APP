@@ -211,7 +211,11 @@ function wait(ms) {
   await wait(300);
 
   console.log('Step 7: Caller taps Find a Partner again -> should pair with waiting Account 3...');
-  callerSocket.emit('practice:find_partner', { preferredGender: 'Any' });
+  await new Promise((res) => {
+    callerSocket.timeout(5000).emit('practice:find_partner', { preferredGender: 'Any' }, (err, r) => {
+      res(err ? { error: err.message } : r);
+    });
+  });
 
   await wait(600);
 
@@ -232,10 +236,156 @@ function wait(ms) {
     process.exit(1);
   }
 
-  // Cleanup sockets
+  await wait(300);
+  const partner2Socket = events1.length === 2 ? s1 : s2;
+  const caller2Socket = events3[0].data.role === 'caller' ? s3 : partner2Socket;
+  const receiver2Socket = caller2Socket === s3 ? partner2Socket : s3;
+  const receiver2User = receiver2Socket === s3 ? u3 : (receiver2Socket === s1 ? u1 : u2);
+  const match2Id = events3[0].data.matchId;
+
+  const declineInviteRes = await new Promise((res) => {
+    caller2Socket.timeout(5000).emit('call:invite', {
+      to: receiver2User.id || receiver2User._id,
+      type: 'audio',
+      isPracticeCall: true,
+      matchId: match2Id,
+    }, (err, response) => res(err ? { error: err.message } : response));
+  });
+  if (!declineInviteRes.callId) {
+    console.error('✗ FAIL: Second practice invite failed', declineInviteRes);
+    process.exit(1);
+  }
+  const rejectRes = await new Promise((res) => {
+    receiver2Socket.timeout(5000).emit('call:reject', { callId: declineInviteRes.callId }, (err, response) =>
+      res(err ? { error: err.message } : response)
+    );
+  });
+  if (!rejectRes.ok) {
+    console.error('✗ FAIL: call:reject failed', rejectRes);
+    process.exit(1);
+  }
+  console.log('✓ PASS: Receiver decline cleared practice call & active match cleanly.');
+
+  await new Promise((res) => {
+    s3.emit('presence:set_online', { online: false }, res);
+  });
+  await wait(150);
+  const reSearchAfterOffline = await new Promise((res) => {
+    s1.emit('practice:find_partner', {}, res);
+  });
+  if (reSearchAfterOffline.matched) {
+    console.error('✗ FAIL: Offline user should not match!', reSearchAfterOffline);
+    process.exit(1);
+  }
+  await new Promise((res) => s1.emit('practice:cancel', {}, res));
+  await new Promise((res) => s3.emit('presence:set_online', { online: true }, res));
+  console.log('✓ PASS: Offline toggle prevented stale presence matching.');
+
+  const freeReqIncoming = new Promise((res) => {
+    const onReq = (p) => {
+      if (String(p?.from?.id) === String(u1.id || u1._id)) {
+        s2.off('friend:request', onReq);
+        res(p);
+      }
+    };
+    s2.on('friend:request', onReq);
+  });
+
+  const postCallFriendRes = await fetch(`${BACKEND_URL}/api/friends/request`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user1Data.token}` },
+    body: JSON.stringify({
+      targetUserId: u2.id || u2._id,
+      targetName: u2.name,
+      isPracticeCall: true,
+    }),
+  }).then((r) => r.json());
+  if (!postCallFriendRes.ok) {
+    console.error('✗ FAIL: Post-practice friend request failed', postCallFriendRes);
+    process.exit(1);
+  }
+  const deliveredReq = await Promise.race([freeReqIncoming, wait(3000).then(() => null)]);
+  if (!deliveredReq?.requestId) {
+    console.error('✗ FAIL: Recipient did not receive real-time friend:request');
+    process.exit(1);
+  }
+
+  const acceptFriendRes = await fetch(`${BACKEND_URL}/api/friends/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user2Data.token}` },
+    body: JSON.stringify({ requestId: deliveredReq.requestId, friendUserId: u1.id || u1._id }),
+  }).then((r) => r.json());
+  if (!acceptFriendRes.ok) {
+    console.error('✗ FAIL: Accepting friend request failed', acceptFriendRes);
+    process.exit(1);
+  }
+
+  const freeFriendChat = await fetch(`${BACKEND_URL}/api/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user1Data.token}` },
+    body: JSON.stringify({ to: u2.id || u2._id, text: 'Should be locked' }),
+  });
+  if (freeFriendChat.status !== 403) {
+    console.error('✗ FAIL: Unsubscribed accepted friend should be blocked from initiating chat', freeFriendChat.status);
+    process.exit(1);
+  }
+
+  const adminLoginRes = await fetch(`${BACKEND_URL}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: process.env.ADMIN_USERNAME || 'aparaitech',
+      password: process.env.ADMIN_PASSWORD || '12345678',
+    }),
+  }).then((r) => r.json());
+  if (!adminLoginRes.token) {
+    console.error('✗ FAIL: Admin login failed', adminLoginRes);
+    process.exit(1);
+  }
+
+  await fetch(`${BACKEND_URL}/api/admin/subscriptions/grant`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminLoginRes.token}` },
+    body: JSON.stringify({ userId: u1.id || u1._id, planId: '3months', durationDays: 90, amount: 699 }),
+  });
+  const paidFriendChat = await fetch(`${BACKEND_URL}/api/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user1Data.token}` },
+    body: JSON.stringify({ to: u2.id || u2._id, text: 'Subscribed chat unlocked!' }),
+  });
+  if (paidFriendChat.status !== 201) {
+    console.error('✗ FAIL: Subscribed accepted friend chat failed', paidFriendChat.status);
+    process.exit(1);
+  }
+  const directVoiceInvite = await new Promise((res) => {
+    s1.timeout(5000).emit('call:invite', { to: u2.id || u2._id, type: 'audio' }, (err, r) => res(err ? { error: err.message } : r));
+  });
+  if (!directVoiceInvite.callId) {
+    console.error('✗ FAIL: Subscribed accepted friend voice call failed', directVoiceInvite);
+    process.exit(1);
+  }
+  await new Promise((res) => s1.emit('call:end', { callId: directVoiceInvite.callId }, res));
+
+  const directVideoInvite = await new Promise((res) => {
+    s1.timeout(5000).emit('call:invite', { to: u2.id || u2._id, type: 'video' }, (err, r) => res(err ? { error: err.message } : r));
+  });
+  if (!directVideoInvite.callId) {
+    console.error('✗ FAIL: Pro accepted friend video call failed', directVideoInvite);
+    process.exit(1);
+  }
+  await new Promise((res) => s1.emit('call:end', { callId: directVideoInvite.callId }, res));
+  console.log('✓ PASS: Post-call friend request -> Accept -> Subscription-gated Chat/Voice/Video verified!');
+
+  // Cleanup synthetic test accounts & sockets
   s1.disconnect();
   s2.disconnect();
   s3.disconnect();
+  await Promise.all([u1, u2, u3].map((usr) =>
+    fetch(`${BACKEND_URL}/api/admin/users/${usr.id || usr._id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminLoginRes.token}` },
+    }).catch(() => {})
+  ));
 
   console.log('\n======================================================');
   console.log('ALL VERIFICATION CHECKS PASSED SUCCESSFULLY!');

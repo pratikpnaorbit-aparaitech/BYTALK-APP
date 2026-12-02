@@ -229,13 +229,10 @@ export function canStartSubscribedCall(caller, recipient) {
   return isPaidSubscriber(caller) && isPaidSubscriber(recipient);
 }
 
-<<<<<<< HEAD
-=======
 export function canStartAudioMatch(caller, recipient) {
   return canUseAudio(caller) && canUseAudio(recipient);
 }
 
->>>>>>> origin/main
 export function getFreeTrialSecondsRemaining(user, now = new Date()) {
   if (!user) return 0;
   if (isPaidSubscriber(user)) return Infinity;

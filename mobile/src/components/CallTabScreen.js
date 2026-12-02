@@ -12,11 +12,8 @@ import {
   Alert,
   TextInput,
   Platform,
-<<<<<<< HEAD
   Switch,
-=======
   useWindowDimensions,
->>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons, FontAwesome5 } from '@expo/vector-icons';
 
@@ -66,15 +63,12 @@ export default function CallTabScreen({
   request,
   socket,
 }) {
-<<<<<<< HEAD
   const [activeTopTab, setActiveTopTab] = useState('practice'); // 'practice' | 'friends' | 'progress'
   const [friendsSubTab, setFriendsSubTab] = useState('friends'); // 'friends' | 'requests'
   const [isUserOnline, setIsUserOnline] = useState(true);
-=======
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
   const isWideLayout = viewportWidth >= 768;
   const isCompactHeight = viewportHeight < 600;
->>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
   const [friendsRefreshing, setFriendsRefreshing] = useState(false);
   const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
   const [bottomCardMinimized, setBottomCardMinimized] = useState(false);
@@ -82,68 +76,31 @@ export default function CallTabScreen({
   const [searchFriendText, setSearchFriendText] = useState('');
   const [sentMap, setSentMap] = useState({});
 
-  // Dynamic Caller History for Practice Tab
-  const [practiceHistory, setPracticeHistory] = useState([
-    {
-      id: 'hist_1',
-      partnerId: 'user_raj',
-      partnerName: 'Raj',
-      partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Raj&mouth=smile&eyes=happy',
-      isPro: false,
-      dateText: 'Nov 20, 5:28 PM',
-      durationText: '57secs',
-      durationSeconds: 57,
-      isIncoming: true,
-      status: 'completed',
-    },
-    {
-      id: 'hist_2',
-      partnerId: 'user_shubham',
-      partnerName: 'Shubham',
-      partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Shubham&clothingColor=blue01',
-      isPro: true,
-      dateText: 'Nov 20, 5:27 PM',
-      durationText: '36secs',
-      durationSeconds: 36,
-      isIncoming: false,
-      status: 'completed',
-    },
-    {
-      id: 'hist_3',
-      partnerId: 'user_lg',
-      partnerName: 'Lg',
-      partnerAvatar: 'https://api.dicebear.com/7.x/avataaars/png?seed=Lg&skinColor=darkBrown',
-      isPro: true,
-      dateText: 'Nov 20, 5:26 PM',
-      durationText: '17secs',
-      durationSeconds: 17,
-      isIncoming: false,
-      status: 'completed',
-    },
-  ]);
+  // Dynamic Caller History for Practice Tab (populated from backend only, never fake demo profiles)
+  const [practiceHistory, setPracticeHistory] = useState([]);
 
   // Dynamic Progress Stats for Progress Tab
   const [internalProgressStats, setInternalProgressStats] = useState({
-    totalCallsLast30Days: 9,
-    callRating: 4.2,
-    lastWeekCalls: 5,
+    totalCallsLast30Days: 0,
+    callRating: 0,
+    lastWeekCalls: 0,
     thisWeekCalls: 0,
-    lastWeekMinutes: '02m',
+    lastWeekMinutes: '00m',
     thisWeekMinutes: '-- --',
     weeklyActivity: [
-      { day: 'SAT', minutes: 2, isToday: false },
+      { day: 'SAT', minutes: 0, isToday: false },
       { day: 'SUN', minutes: 0, isToday: false },
       { day: 'MON', minutes: 0, isToday: false },
       { day: 'TUE', minutes: 0, isToday: false },
       { day: 'WED', minutes: 0, isToday: false },
       { day: 'THU', minutes: 0, isToday: false },
-      { day: 'FRI', minutes: 2, isToday: true },
+      { day: 'FRI', minutes: 0, isToday: false },
     ],
   });
 
   const effectiveProgressStats = progressStats || internalProgressStats;
 
-  // Fetch Practice History and Progress Data from backend
+  // Fetch Practice History and Progress Data from backend (gracefully handles 404 against older deployments)
   const loadPracticeData = async () => {
     if (!request) return;
     try {
@@ -151,11 +108,42 @@ export default function CallTabScreen({
         request('practice/history').catch(() => null),
         request('practice/progress').catch(() => null),
       ]);
-      if (histRes?.ok && Array.isArray(histRes.history) && histRes.history.length > 0) {
+      if (histRes?.ok && Array.isArray(histRes.history)) {
         setPracticeHistory(histRes.history);
+      } else {
+        const callsRes = await request('calls').catch(() => null);
+        if (Array.isArray(callsRes?.calls)) {
+          const selfId = String(currentUser?.id || currentUser?._id || '');
+          const mappedHistory = callsRes.calls.slice(0, 15).map((c) => {
+            const partner = String(c.caller?.id || c.callerId || '') === selfId ? c.callee : c.caller;
+            const durSec = Number(c.durationSeconds) || 0;
+            return {
+              id: String(c.id || c.callId || c._id || Math.random()),
+              partnerId: String(partner?.id || partner?._id || ''),
+              partnerName: partner?.displayName || partner?.name || 'Co-learner',
+              partnerAvatar: partner?.profilePhotoUrl || partner?.avatarUrl || null,
+              isPro: Boolean(partner?.isPro),
+              dateText: c.createdAt ? new Date(c.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Recent',
+              durationText: durSec >= 60 ? `${Math.round(durSec / 60)} min` : `${durSec}secs`,
+              durationSeconds: durSec,
+              isIncoming: String(c.calleeId || '') === selfId,
+              status: c.status || 'completed',
+            };
+          }).filter((item) => item.partnerId);
+          setPracticeHistory(mappedHistory);
+        }
       }
       if (progRes?.ok) {
         setInternalProgressStats(progRes);
+      } else {
+        const fallbackProg = await request('profile/progress').catch(() => null);
+        if (fallbackProg?.ok) {
+          setInternalProgressStats((prev) => ({
+            ...prev,
+            totalCallsLast30Days: Number(fallbackProg.completedCalls ?? fallbackProg.totalCallsLast30Days ?? 0),
+            callRating: Number(fallbackProg.averageRating ?? fallbackProg.callRating ?? 0),
+          }));
+        }
       }
     } catch (err) {
       console.warn('[CallTabScreen load error]', err.message);
@@ -180,6 +168,26 @@ export default function CallTabScreen({
   const confirmRemoveFriend = (friend) => {
     setPendingFriendRemoval(String(friend.id || friend._id || friend.name || ''));
   };
+  // Responsive radar scale so pulse rings never clip on compact phones or overflow tablets
+  const radarScale = Math.max(0.72, Math.min(1.08, Math.min((viewportWidth - 36) / 280, (viewportHeight - 250) / 280)));
+  const renderRadarRing = (anim, size) => (
+    <Animated.View
+      style={[
+        styles.radarPulseRing,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          opacity: anim.interpolate({
+            inputRange: [1, 1.25],
+            outputRange: [0.72, 0.16],
+          }),
+          transform: [{ scale: anim }],
+        },
+      ]}
+    />
+  );
+
   // Animated pulse for radar matching
   const pulseAnim1 = useRef(new Animated.Value(1)).current;
   const pulseAnim2 = useRef(new Animated.Value(1)).current;
@@ -194,12 +202,12 @@ export default function CallTabScreen({
             Animated.timing(anim, {
               toValue: 1.25,
               duration: 1400,
-              useNativeDriver: true,
+              useNativeDriver: Platform.OS !== 'web',
             }),
             Animated.timing(anim, {
               toValue: 1,
               duration: 1400,
-              useNativeDriver: true,
+              useNativeDriver: Platform.OS !== 'web',
             }),
           ])
         );
@@ -248,8 +256,33 @@ export default function CallTabScreen({
     }
   };
 
-  const userName = currentUser?.displayName || currentUser?.name || 'Prateek';
-  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=Prateek&top=shortFlat&clothingColor=blue01';
+  const userName = currentUser?.displayName || currentUser?.name || 'Learner';
+  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || '';
+  const renderProfileAvatar = (rawUri, fallbackName, imgStyle, emojiSize = 22) => {
+    const uriStr = typeof rawUri === 'string' ? rawUri.trim() : '';
+    const flatStyle = StyleSheet.flatten(imgStyle) || {};
+    if (uriStr.startsWith('emoji:')) {
+      const parts = uriStr.split(':');
+      const emojiChar = parts[1] || '🙂';
+      const bgColor = parts[2] || flatStyle.backgroundColor || '#EEF2FF';
+      return (
+        <View style={[imgStyle, { backgroundColor: bgColor, alignItems: 'center', justifyContent: 'center' }]}>
+          <Text style={{ fontSize: emojiSize }}>{emojiChar}</Text>
+        </View>
+      );
+    }
+    if (uriStr && (/^(https?:\/\/|data:|file:|\/)/i.test(uriStr))) {
+      return <Image source={{ uri: uriStr }} style={imgStyle} />;
+    }
+    const initial = String(fallbackName || 'L').trim().charAt(0).toUpperCase() || 'L';
+    return (
+      <View style={[imgStyle, { backgroundColor: flatStyle.backgroundColor || '#EEF2FF', alignItems: 'center', justifyContent: 'center' }]}>
+        <Text style={{ fontSize: Math.max(14, Math.round(emojiSize * 0.78)), fontWeight: '800', color: '#4F46E5' }}>
+          {initial}
+        </Text>
+      </View>
+    );
+  };
   const streakCount = currentUser?.streak ?? 0;
   const remainingSeconds = Math.max(0, freeTrialSecondsRemaining);
   const remMinutes = Math.floor(remainingSeconds / 60);
@@ -301,13 +334,12 @@ export default function CallTabScreen({
 
   return (
     <View style={styles.screenContainer}>
-<<<<<<< HEAD
       {/* ================= OPTIONAL INTERNAL HEADER (SUPPRESSED WHEN TopBar IS RENDERED BY App.js) ================= */}
       {!hideTopHeader && (
-        <View style={styles.topHeader}>
+        <View style={[styles.topHeader, isWideLayout && styles.wideHeader]}>
           {/* Left: User Avatar + Overlapping Menu Badge */}
           <View style={styles.userProfileWrapper}>
-            <Image source={{ uri: userAvatar }} style={styles.userAvatarImg} />
+            {renderProfileAvatar(userAvatar, userName, styles.userAvatarImg, 20)}
             <TouchableOpacity
               style={styles.menuBadgeCircle}
               activeOpacity={0.8}
@@ -315,7 +347,7 @@ export default function CallTabScreen({
               accessibilityRole="button"
               accessibilityLabel="Menu"
             >
-              <Ionicons name="menu" size={13} color="#6366F1" />
+              <Ionicons name="menu" size={14} color="#6366F1" />
             </TouchableOpacity>
           </View>
 
@@ -365,80 +397,11 @@ export default function CallTabScreen({
               <Text style={styles.streakNumber}>{streakCount}</Text>
             </TouchableOpacity>
           </View>
-=======
-      {/* ================= HEADER (IMAGE 5) ================= */}
-      <View style={[styles.topHeader, isWideLayout && styles.wideHeader]}>
-        {/* Left: User Avatar + Overlapping Menu Badge */}
-        <View style={styles.userProfileWrapper}>
-          <Image source={{ uri: userAvatar }} style={styles.userAvatarImg} />
-          <TouchableOpacity
-            style={styles.menuBadgeCircle}
-            activeOpacity={0.8}
-            onPress={onBack}
-            accessibilityRole="button"
-            accessibilityLabel="Menu"
-          >
-            <Ionicons name="menu" size={14} color="#6366F1" />
-          </TouchableOpacity>
->>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
         </View>
       )}
 
-<<<<<<< HEAD
-      {/* ================= 3 TOP TABS: Practice | Friends 🔴 | Progress ================= */}
-      <View style={styles.topTabBar}>
-=======
-        {/* Right action group: Get Pro, Leaderboard, Streak */}
-        <View style={styles.headerRightActions}>
-          <TouchableOpacity
-            onPress={onPressUpgrade}
-            style={styles.getProBtn}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Get Pro"
-          >
-            <Text style={styles.getProCrown}>👑</Text>
-            <Text style={styles.getProText}>Get Pro</Text>
-          </TouchableOpacity>
-
-          {/* Leaderboard Podium Icon */}
-          <TouchableOpacity
-            onPress={onPressLeaderboard}
-            style={styles.leaderboardBtn}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Leaderboard"
-          >
-            <View style={styles.podiumIconRow}>
-              <View style={[styles.podiumCol, styles.podiumCol2]}>
-                <Text style={styles.podiumNum}>2</Text>
-              </View>
-              <View style={[styles.podiumCol, styles.podiumCol1]}>
-                <Text style={styles.podiumNum}>1</Text>
-              </View>
-              <View style={[styles.podiumCol, styles.podiumCol3]}>
-                <Text style={styles.podiumNum}>3</Text>
-              </View>
-            </View>
-          </TouchableOpacity>
-
-          {/* Daily Streak Flame */}
-          <TouchableOpacity
-            onPress={onPressStreak}
-            style={styles.streakBadge}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel={`Streak ${streakCount}`}
-          >
-            <Text style={styles.streakFlame}>🔥</Text>
-            <Text style={styles.streakNumber}>{streakCount}</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* ================= 3 TOP TABS: Practice, Friends, Progress ================= */}
+      {/* ================= 3 TOP TABS: Practice | Friends | Progress ================= */}
       <View style={[styles.topTabBar, isWideLayout && styles.wideTabBar]}>
->>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
         <TouchableOpacity
           onPress={() => setActiveTopTab('practice')}
           style={[styles.topTabItem, activeTopTab === 'practice' && styles.topTabItemActive]}
@@ -462,7 +425,7 @@ export default function CallTabScreen({
             <Text style={[styles.topTabLabel, activeTopTab === 'friends' && styles.topTabLabelActive]}>
               Friends
             </Text>
-            <View style={styles.friendReqDot} />
+            {uniquePendingRequests.length > 0 && <View style={styles.friendReqDot} />}
           </View>
           {activeTopTab === 'friends' && <View style={styles.topTabIndicator} />}
         </TouchableOpacity>
@@ -509,18 +472,14 @@ export default function CallTabScreen({
                 {practiceHistory.map((item) => {
                   const isFriend = uniqueFriends.some((f) => String(f.id || f._id || f.name) === String(item.partnerId));
                   const isSent = Boolean(sentMap[item.partnerId] || uniqueSentRequests.some((r) => String(r.to?.id || r.to?._id || r.to?.name) === String(item.partnerId)));
+                  const incomingReqFromPartner = uniquePendingRequests.find(
+                    (r) => String(r.from?.id || r.from?._id || r.from?.name || '') === String(item.partnerId)
+                  );
                   return (
                     <View key={item.id} style={styles.callerHistoryRow}>
-                      {/* Left: Memoji Avatar with Pro Crown */}
+                      {/* Left: Memoji / Safe Avatar with Pro Crown */}
                       <View style={styles.callerAvatarWrapper}>
-                        <Image
-                          source={{
-                            uri:
-                              item.partnerAvatar ||
-                              `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(item.partnerName)}&mouth=smile`,
-                          }}
-                          style={styles.callerAvatarImg}
-                        />
+                        {renderProfileAvatar(item.partnerAvatar, item.partnerName, styles.callerAvatarImg, 24)}
                         {item.isPro && (
                           <View style={styles.callerCrownBadge}>
                             <Text style={{ fontSize: 11 }}>👑</Text>
@@ -538,16 +497,16 @@ export default function CallTabScreen({
                         </Text>
                       </View>
 
-                      {/* Right: Respond / Add Friend Action Button */}
+                      {/* Right: Accept Request / Add Friend Action Button */}
                       <View style={styles.callerActionBox}>
                         {isFriend ? (
                           <View style={styles.friendBadgeHistory}>
                             <Ionicons name="checkmark-circle" size={14} color="#166534" style={{ marginRight: 4 }} />
                             <Text style={styles.friendBadgeHistoryText}>Friends</Text>
                           </View>
-                        ) : item.isIncoming ? (
+                        ) : incomingReqFromPartner ? (
                           <TouchableOpacity
-                            onPress={handleStartTalk}
+                            onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(incomingReqFromPartner)}
                             style={styles.respondBtn}
                             activeOpacity={0.85}
                           >
@@ -555,7 +514,7 @@ export default function CallTabScreen({
                           </TouchableOpacity>
                         ) : (
                           <TouchableOpacity
-                            onPress={() => handleSendRequestLocal({ id: item.partnerId, name: item.partnerName })}
+                            onPress={() => handleSendRequestLocal({ id: item.partnerId, name: item.partnerName, isPracticeCall: true })}
                             disabled={isSent}
                             style={[styles.addFriendHistoryBtn, isSent && styles.addFriendHistoryBtnSent]}
                             activeOpacity={0.85}
@@ -611,33 +570,22 @@ export default function CallTabScreen({
               </TouchableOpacity>
             </View>
           ) : (
-<<<<<<< HEAD
-            <View style={styles.bottomCardSheet}>
-              {/* Header: Practice free calling for 10 minutes everyday + (i) info icon */}
-              <View style={styles.freeCallingHeaderRow}>
-                <Text style={styles.freeCallingTitle}>
-                  Practice free calling for 10 minutes everyday
-=======
             <View style={[
               styles.bottomCardSheet,
               isWideLayout && styles.wideBottomCard,
               isCompactHeight && styles.compactBottomCard,
             ]}>
+              {/* Header: Daily free voice limit */}
               <View style={styles.freeCallingHeaderRow}>
                 <Text style={styles.freeCallingTitle}>
-                  Daily free voice limit: 10 minutes
->>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
+                  Practice free calling for 10 minutes everyday
                 </Text>
                 <View style={styles.bottomCardHeaderActions}>
                   <TouchableOpacity
                     onPress={() =>
                       Alert.alert(
                         '10 Minutes Free Everyday! 🎁',
-<<<<<<< HEAD
                         'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited calling and faster partner matching.'
-=======
-                        'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited 24/7 speaking practice and exclusive Male/Female filters.'
->>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
                       )
                     }
                     style={styles.infoIconBtn}
@@ -799,23 +747,28 @@ export default function CallTabScreen({
             <View style={{ marginTop: 12 }}>
               {/* "You" row with Online Switch Toggle (Image 4) */}
               <View style={styles.youSectionRow}>
-                <Image source={{ uri: userAvatar }} style={styles.youAvatar} />
+                {renderProfileAvatar(userAvatar, userName, styles.youAvatar, 22)}
                 <View style={styles.youInfoCol}>
                   <Text style={styles.youTitle}>You</Text>
                   <Text style={styles.youOnlineStatus}>{isUserOnline ? 'Online' : 'Offline'}</Text>
                 </View>
                 <Switch
                   value={isUserOnline}
-                  onValueChange={setIsUserOnline}
+                  onValueChange={(nextOnline) => {
+                    setIsUserOnline(nextOnline);
+                    if (socket && typeof socket.emit === 'function') {
+                      socket.emit('presence:set_online', { online: nextOnline });
+                    }
+                  }}
                   trackColor={{ false: '#CBD5E1', true: '#22C55E' }}
                   thumbColor="#FFFFFF"
                 />
               </View>
 
-              {/* "Online Friends (1)" Header with Refresh button (Image 4) */}
+              {/* "Friends" Header with Refresh button */}
               <View style={styles.onlineFriendsHeaderRow}>
                 <Text style={styles.onlineFriendsTitle}>
-                  Online Friends ({displayFriends.length})
+                  Friends ({displayFriends.length})
                 </Text>
                 <TouchableOpacity
                   onPress={handleRefreshFriends}
@@ -827,31 +780,24 @@ export default function CallTabScreen({
                 </TouchableOpacity>
               </View>
 
-              {/* Online Friends List with green outline call button (Image 4) */}
+              {/* Accepted Friends List */}
               {displayFriends.length === 0 ? (
                 <View style={styles.emptyRequestsContainer}>
                   <Ionicons name="chatbubbles-outline" size={38} color="#94A3B8" style={{ marginBottom: 6 }} />
-                  <Text style={styles.emptyRequestsTitle}>No online friends yet</Text>
+                  <Text style={styles.emptyRequestsTitle}>No accepted friends yet</Text>
                   <Text style={styles.emptyRequestsSubtitle}>
-                    Practice with learners in the Practice tab and add them to your friends list to call anytime!
+                    Practice with learners in the Practice tab and add them to your friends list to connect anytime!
                   </Text>
                 </View>
               ) : (
                 displayFriends.map((f) => {
                   const friendKey = String(f.id || f._id || f.name || '');
                   const isRemovingThisFriend = pendingFriendRemoval === friendKey;
+                  const friendName = f.displayName || f.name || 'Friend';
                   return (
                     <View key={friendKey || Math.random()} style={styles.onlineFriendRow}>
                       <View style={styles.friendAvatarWrapper}>
-                        <Image
-                          source={{
-                            uri:
-                              f.profilePhotoUrl ||
-                              f.avatarUrl ||
-                              `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(f.displayName || f.name || 'Friend')}`,
-                          }}
-                          style={styles.friendAvatarImg}
-                        />
+                        {renderProfileAvatar(f.profilePhotoUrl || f.avatarUrl, friendName, styles.friendAvatarImg, 22)}
                         {f.isPro && (
                           <View style={styles.friendProCrown}>
                             <Text style={{ fontSize: 10 }}>👑</Text>
@@ -859,8 +805,10 @@ export default function CallTabScreen({
                         )}
                       </View>
                       <View style={styles.friendNameCol}>
-                        <Text style={styles.friendNameText}>{f.displayName || f.name}</Text>
-                        <Text style={styles.friendOnlineSubText}>Online · Available to practice</Text>
+                        <Text style={styles.friendNameText}>{friendName}</Text>
+                        <Text style={[styles.friendOnlineSubText, !f.online && { color: '#64748B' }]}>
+                          {f.online ? 'Online · Available to practice' : 'Offline · Chat anytime'}
+                        </Text>
                       </View>
 
                       {isRemovingThisFriend ? (
@@ -953,12 +901,12 @@ export default function CallTabScreen({
               ) : (
                 uniquePendingRequests.map((req) => (
                   <View key={req.id || req._id || Math.random()} style={styles.friendReqRow}>
-                    <Image
-                      source={{
-                        uri: req.from?.avatarUrl || req.from?.profilePhotoUrl || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(req.from?.name || 'Friend')}`,
-                      }}
-                      style={styles.friendAvatarImg}
-                    />
+                    {renderProfileAvatar(
+                      req.from?.avatarUrl || req.from?.profilePhotoUrl,
+                      req.from?.displayName || req.from?.name || 'Friend',
+                      styles.friendAvatarImg,
+                      22
+                    )}
                     <View style={{ flex: 1, marginLeft: 12 }}>
                       <Text style={styles.friendNameText}>{req.from?.displayName || req.from?.name || 'Co-learner'}</Text>
                       <Text style={{ fontSize: 12, color: '#64748B' }}>Wants to practice English with you</Text>
@@ -987,12 +935,12 @@ export default function CallTabScreen({
                   <Text style={styles.requestsSectionHeader}>Sent Requests ({uniqueSentRequests.length})</Text>
                   {uniqueSentRequests.map((req) => (
                     <View key={req.id || req._id || Math.random()} style={styles.friendReqRow}>
-                      <Image
-                        source={{
-                          uri: req.to?.avatarUrl || req.to?.profilePhotoUrl || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(req.to?.name || 'Friend')}`,
-                        }}
-                        style={styles.friendAvatarImg}
-                      />
+                      {renderProfileAvatar(
+                        req.to?.avatarUrl || req.to?.profilePhotoUrl,
+                        req.to?.displayName || req.to?.name || 'Friend',
+                        styles.friendAvatarImg,
+                        22
+                      )}
                       <View style={{ flex: 1, marginLeft: 12 }}>
                         <Text style={styles.friendNameText}>{req.to?.displayName || req.to?.name || 'Co-learner'}</Text>
                         <Text style={{ fontSize: 12, color: '#64748B' }}>Invitation pending</Text>
@@ -1091,7 +1039,7 @@ export default function CallTabScreen({
                 </View>
                 <View style={{ marginLeft: 10 }}>
                   <Text style={styles.bigStatNumber}>
-                    {effectiveProgressStats?.totalCallsLast30Days || completedCallsCount || 9}
+                    {effectiveProgressStats?.totalCallsLast30Days ?? completedCallsCount ?? 0}
                   </Text>
                   <Text style={styles.statSubText}>Practice Calls</Text>
                   <Text style={styles.statMutedText}>(Last 30 days)</Text>
@@ -1106,7 +1054,9 @@ export default function CallTabScreen({
                 <Ionicons name="star" size={28} color="#F59E0B" />
                 <View style={{ marginLeft: 10 }}>
                   <Text style={styles.bigStatNumber}>
-                    {averageRating !== null ? averageRating.toFixed(1) : (effectiveProgressStats?.callRating || 4.2)}
+                    {averageRating !== null
+                      ? averageRating.toFixed(1)
+                      : Number(effectiveProgressStats?.callRating || 0).toFixed(1)}
                   </Text>
                   <Text style={styles.statSubText}>Call Rating</Text>
                 </View>
@@ -1119,7 +1069,7 @@ export default function CallTabScreen({
             {/* Comparison Subheading: Last week Calls | This week Calls */}
             <View style={styles.comparisonSubheadingRow}>
               <Text style={styles.comparisonTextBold}>
-                Last week : {effectiveProgressStats?.lastWeekCalls ?? 5} Calls
+                Last week : {effectiveProgressStats?.lastWeekCalls ?? 0} Calls
               </Text>
               <Text style={styles.comparisonTextDivider}> | </Text>
               <Text style={styles.comparisonTextBold}>
@@ -1127,7 +1077,7 @@ export default function CallTabScreen({
               </Text>
             </View>
 
-            {/* Weekly Activity Chart (Image 5) */}
+            {/* Weekly Activity Chart */}
             <View style={styles.weeklyChartContainer}>
               {/* Y-axis Labels & Grid Lines: 30m, 22m, 15m, 7m, 0m */}
               <View style={styles.chartGridWrapper}>
@@ -1141,10 +1091,12 @@ export default function CallTabScreen({
 
               {/* Chart Points Plot Area */}
               <View style={styles.chartPlotArea}>
-                <View style={styles.fridayYellowDot} />
+                {(effectiveProgressStats?.weeklyActivity || []).some((d) => Number(d.minutes) > 0) && (
+                  <View style={styles.fridayYellowDot} />
+                )}
               </View>
 
-              {/* X-axis Day Labels: SAT SUN MON TUE WED THU FRI (Image 5) */}
+              {/* X-axis Day Labels: SAT SUN MON TUE WED THU FRI */}
               <View style={styles.xAxisRow}>
                 {['SAT', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI'].map((day, idx) => (
                   <Text
@@ -1160,12 +1112,12 @@ export default function CallTabScreen({
               </View>
             </View>
 
-            {/* Chart Legend Row (Image 5) */}
+            {/* Chart Legend Row */}
             <View style={styles.chartLegendRow}>
               <View style={styles.legendItem}>
                 <View style={[styles.legendDot, { backgroundColor: '#FACC15' }]} />
                 <Text style={styles.legendText}>
-                  Last week : <Text style={styles.legendTextBold}>{effectiveProgressStats?.lastWeekMinutes || '02m'}</Text>
+                  Last week : <Text style={styles.legendTextBold}>{effectiveProgressStats?.lastWeekMinutes || '00m'}</Text>
                 </Text>
               </View>
 
@@ -1247,12 +1199,12 @@ export default function CallTabScreen({
             </Text>
           </View>
 
-          <View style={styles.radarContainer}>
-            <Animated.View style={[styles.radarPulseRing, { transform: [{ scale: pulseAnim1 }] }]} />
-            <Animated.View style={[styles.radarPulseRing, { transform: [{ scale: pulseAnim2 }], width: 200, height: 200, borderRadius: 100 }]} />
-            <Animated.View style={[styles.radarPulseRing, { transform: [{ scale: pulseAnim3 }], width: 250, height: 250, borderRadius: 125 }]} />
+          <View style={[styles.radarContainer, { transform: [{ scale: radarScale }], marginBottom: isCompactHeight ? 20 : 40 }]}>
+            {renderRadarRing(pulseAnim1, 150)}
+            {renderRadarRing(pulseAnim2, 200)}
+            {renderRadarRing(pulseAnim3, 250)}
             <View style={styles.radarCenterAvatar}>
-              <Image source={{ uri: userAvatar }} style={styles.radarAvatarImg} />
+              {renderProfileAvatar(userAvatar, userName, styles.radarAvatarImg, 32)}
             </View>
           </View>
 
@@ -1449,7 +1401,6 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 6,
   },
-<<<<<<< HEAD
   blockedListLink: {
     fontSize: 13,
     color: '#94A3B8',
@@ -1470,7 +1421,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
-=======
+  },
   wideContent: {
     width: '100%',
     maxWidth: 820,
@@ -1481,7 +1432,6 @@ const styles = StyleSheet.create({
   },
   guidelinesList: {
     gap: 16,
->>>>>>> 8f90e20fbd6b733233ce003fe426e32bacbf026f
   },
   guidelinesTitle: {
     fontSize: 18,

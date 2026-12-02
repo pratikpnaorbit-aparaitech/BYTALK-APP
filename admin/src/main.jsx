@@ -33,8 +33,12 @@ import {
   Lock,
   Unlock,
   House,
+  LogOut,
 } from 'lucide-react';
 import './style.css';
+
+const ADMIN_TOKEN_KEY = 'bytalk_admin_token';
+const ADMIN_BASE_KEY = 'bytalk_admin_api_base';
 
 const configuredApiUrl = import.meta.env.VITE_API_URL;
 const isLocalAdminHost = typeof window !== 'undefined'
@@ -101,6 +105,17 @@ function newHomeContentId(prefix) {
 }
 
 function App() {
+  const [adminToken, setAdminToken] = useState(() => (
+    typeof localStorage !== 'undefined' ? (localStorage.getItem(ADMIN_TOKEN_KEY) || '') : ''
+  ));
+  const [adminApiBase, setAdminApiBase] = useState(() => (
+    typeof localStorage !== 'undefined' ? (localStorage.getItem(ADMIN_BASE_KEY) ?? API) : API
+  ));
+  const [adminUsername, setAdminUsername] = useState('');
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [loginError, setLoginError] = useState('');
   const [tab, setTab] = useState('Overview');
   const [stats, setStats] = useState({});
   const [users, setUsers] = useState([]);
@@ -119,6 +134,82 @@ function App() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
+  const [showDeleteUserModal, setShowDeleteUserModal] = useState(false);
+  const [deletingUser, setDeletingUser] = useState(null);
+  const [userDeleting, setUserDeleting] = useState(false);
+
+  const activeAdminApiBase = adminApiBase !== null && adminApiBase !== undefined ? adminApiBase : API;
+
+  const handleAdminLogout = (reason = '') => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(ADMIN_TOKEN_KEY);
+      localStorage.removeItem(ADMIN_BASE_KEY);
+    }
+    setAdminToken('');
+    setAdminApiBase(API);
+    setAdminUsername('');
+    if (reason) setLoginError(reason);
+  };
+
+  const adminFetch = async (pathOrUrl, options = {}) => {
+    const resolvedUrl = /^https?:\/\//i.test(pathOrUrl)
+      ? pathOrUrl
+      : `${activeAdminApiBase}${pathOrUrl}`;
+    const token = adminToken || (typeof localStorage !== 'undefined' ? localStorage.getItem(ADMIN_TOKEN_KEY) || '' : '');
+    const headers = {
+      ...(options.headers || {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    const res = await fetch(resolvedUrl, { ...options, headers });
+    if (res.status === 401 && resolvedUrl.includes('/api/admin/') && !resolvedUrl.includes('/api/admin/login')) {
+      handleAdminLogout('Session expired or unauthorized. Please sign in.');
+    }
+    return res;
+  };
+
+  async function handleAdminLogin(event) {
+    event.preventDefault();
+    setLoginError('');
+    setLoginSubmitting(true);
+    try {
+      const candidateBases = [API, '', 'http://localhost:4000', 'http://127.0.0.1:4000'];
+      let res = null;
+      let data = null;
+      let matchedBase = API;
+      let lastErr = '';
+      for (const base of candidateBases) {
+        try {
+          res = await fetch(`${base}/api/admin/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: loginUsername.trim(), password: loginPassword }),
+          });
+          data = await res.json().catch(() => ({}));
+          if (res.ok || res.status === 400 || res.status === 401) {
+            matchedBase = base;
+            break;
+          }
+          lastErr = data?.error || `Server error (${res.status})`;
+        } catch (err) {
+          lastErr = err?.message || 'Backend unreachable';
+        }
+      }
+      if (!res || !res.ok || !data?.token) {
+        setLoginError(data?.error || lastErr || 'Invalid admin username or password.');
+        return;
+      }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ADMIN_TOKEN_KEY, data.token);
+        localStorage.setItem(ADMIN_BASE_KEY, matchedBase);
+      }
+      setAdminApiBase(matchedBase);
+      setAdminUsername(data.admin?.username || loginUsername.trim());
+      setAdminToken(data.token);
+      setLoginPassword('');
+    } finally {
+      setLoginSubmitting(false);
+    }
+  }
 
   // Toast helper
   const showToast = (msg) => {
@@ -198,18 +289,21 @@ function App() {
   });
 
   async function load() {
+    if (!adminToken) return;
     setLoading(true);
     try {
       const safeFetch = async (endpoint, fallback) => {
-        const urlsToTry = [
-          `${API}${endpoint}`,
+        const urlsToTry = Array.from(new Set([
+          `${activeAdminApiBase}${endpoint}`,
           endpoint,
-          `http://localhost:4000${endpoint}`,
-          `http://127.0.0.1:4000${endpoint}`,
-        ];
+          `${API}${endpoint}`,
+        ]));
         for (const u of urlsToTry) {
           try {
-            const res = await fetch(u);
+            const res = await adminFetch(u);
+            if (res.status === 401 && endpoint.startsWith('/api/admin/')) {
+              return fallback;
+            }
             if (res.ok) return await res.json();
           } catch {}
         }
@@ -353,7 +447,7 @@ function App() {
     if (imageData) {
       setHomeContentSubmitting(true);
       try {
-        const response = await fetch(`${API}/api/admin/home-card-images`, {
+        const response = await adminFetch(`/api/admin/home-card-images`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ image: imageData }),
@@ -404,7 +498,7 @@ function App() {
   async function persistHomeContent(content, successMessage = '') {
     setHomeContentSubmitting(true);
     try {
-      const response = await fetch(`${API}/api/admin/home-content`, {
+      const response = await adminFetch(`/api/admin/home-content`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(content),
@@ -431,12 +525,14 @@ function App() {
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    if (adminToken) {
+      load();
+    }
+  }, [adminToken]);
 
   async function resolveReport(id, status = 'resolved', notes = '') {
     try {
-      await fetch(`${API}/api/reports/${id}`, {
+      await adminFetch(`/api/reports/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status, moderatorNotes: notes }),
@@ -450,7 +546,7 @@ function App() {
   async function toggleUserStatus(userId, currentStatus) {
     const nextStatus = currentStatus === 'suspended' ? 'active' : 'suspended';
     try {
-      await fetch(`${API}/api/admin/users/${userId}/status`, {
+      await adminFetch(`/api/admin/users/${userId}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: nextStatus }),
@@ -461,9 +557,32 @@ function App() {
     }
   }
 
+  async function confirmDeleteUser() {
+    if (!deletingUser) return;
+    setUserDeleting(true);
+    try {
+      const res = await adminFetch(`/api/admin/users/${deletingUser.id}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast(`User "${deletingUser.name || deletingUser.email || deletingUser.id}" deleted permanently.`);
+        setShowDeleteUserModal(false);
+        setDeletingUser(null);
+        load();
+      } else {
+        alert(data.error || 'Failed to delete user.');
+      }
+    } catch {
+      alert('Network error while deleting user.');
+    } finally {
+      setUserDeleting(false);
+    }
+  }
+
   async function grantProAccess(userId, durationDays = 90, amount = 0, planId = '3months') {
     try {
-      const res = await fetch(`${API}/api/admin/subscriptions/grant`, {
+      const res = await adminFetch(`/api/admin/subscriptions/grant`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId, durationDays, amount, planId }),
@@ -484,7 +603,7 @@ function App() {
   async function revokeProAccess(userId) {
     if (!confirm('Are you sure you want to revoke PRO subscription for this user?')) return;
     try {
-      const res = await fetch(`${API}/api/admin/subscriptions/revoke`, {
+      const res = await adminFetch(`/api/admin/subscriptions/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId }),
@@ -594,14 +713,14 @@ function App() {
 
       let res;
       if (editingPlan) {
-        res = await fetch(`${API}/api/admin/plans/${editingPlan.id}`, {
+        res = await adminFetch(`/api/admin/plans/${editingPlan.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
       } else {
         payload.id = planForm.id.trim() || planForm.name.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-        res = await fetch(`${API}/api/admin/plans`, {
+        res = await adminFetch(`/api/admin/plans`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -626,7 +745,7 @@ function App() {
   async function deletePlan(planId, planName) {
     if (!confirm(`Are you sure you want to permanently delete plan "${planName}" (${planId})? Learners will no longer see or purchase this plan.`)) return;
     try {
-      const res = await fetch(`${API}/api/admin/plans/${planId}`, {
+      const res = await adminFetch(`/api/admin/plans/${planId}`, {
         method: 'DELETE',
       });
       if (res.ok) {
@@ -643,7 +762,7 @@ function App() {
 
   async function togglePlanActive(p) {
     try {
-      const res = await fetch(`${API}/api/admin/plans/${p.id}`, {
+      const res = await adminFetch(`/api/admin/plans/${p.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ active: !p.active }),
@@ -737,14 +856,14 @@ function App() {
 
       let res;
       if (editingCard) {
-        res = await fetch(`${API}/api/admin/homepage-cards/${editingCard.id}`, {
+        res = await adminFetch(`/api/admin/homepage-cards/${editingCard.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
       } else {
         payload.id = cardForm.id.trim() || cardForm.title.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
-        res = await fetch(`${API}/api/admin/homepage-cards`, {
+        res = await adminFetch(`/api/admin/homepage-cards`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -769,7 +888,7 @@ function App() {
   async function toggleCardLocked(card) {
     try {
       const willLock = !(card.isLocked ?? card.isPremium);
-      const res = await fetch(`${API}/api/admin/homepage-cards/${card.id}/lock`, {
+      const res = await adminFetch(`/api/admin/homepage-cards/${card.id}/lock`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isLocked: willLock }),
@@ -787,7 +906,7 @@ function App() {
 
   async function toggleCardPublished(card) {
     try {
-      const res = await fetch(`${API}/api/admin/homepage-cards/${card.id}/publish`, {
+      const res = await adminFetch(`/api/admin/homepage-cards/${card.id}/publish`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ published: !card.published }),
@@ -807,7 +926,7 @@ function App() {
     if (!deletingCard) return;
     setCardDeleting(true);
     try {
-      const res = await fetch(`${API}/api/admin/homepage-cards/${deletingCard.id}`, {
+      const res = await adminFetch(`/api/admin/homepage-cards/${deletingCard.id}`, {
         method: 'DELETE',
       });
       if (res.ok) {
@@ -828,7 +947,7 @@ function App() {
 
   async function reorderCard(cardId, direction) {
     try {
-      const res = await fetch(`${API}/api/admin/homepage-cards/reorder`, {
+      const res = await adminFetch(`/api/admin/homepage-cards/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: cardId, direction }),
@@ -906,6 +1025,82 @@ function App() {
   ];
   const homeCards = homeContent.sections.flatMap((section) => section.topics);
 
+  if (!adminToken) {
+    return (
+      <div style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'linear-gradient(135deg, #0F172A 0%, #1E1B4B 100%)',
+        padding: '20px',
+      }}>
+        <form
+          onSubmit={handleAdminLogin}
+          style={{
+            width: '100%',
+            maxWidth: '400px',
+            background: '#FFFFFF',
+            borderRadius: '20px',
+            padding: '34px 30px',
+            boxShadow: '0 24px 50px rgba(15, 23, 42, 0.35)',
+          }}
+        >
+          <div style={{ textAlign: 'center', marginBottom: '24px' }}>
+            <h1 style={{ margin: 0, fontSize: '28px', fontWeight: '900', color: '#0F172A', letterSpacing: '1px' }}>
+              BY<span style={{ color: '#6366F1' }}>TALK</span>
+            </h1>
+            <p style={{ margin: '6px 0 0', fontSize: '12px', fontWeight: '700', letterSpacing: '1.8px', color: '#64748B' }}>
+              ADMIN CONSOLE LOGIN
+            </p>
+          </div>
+
+          {loginError && (
+            <div className="error" style={{ marginBottom: '16px' }}>
+              {loginError}
+            </div>
+          )}
+
+          <div className="form-group">
+            <label htmlFor="admin-username">Username</label>
+            <input
+              id="admin-username"
+              type="text"
+              value={loginUsername}
+              onChange={(e) => setLoginUsername(e.target.value)}
+              placeholder="Enter admin username"
+              autoComplete="username"
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="admin-password">Password</label>
+            <input
+              id="admin-password"
+              type="password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              placeholder="Enter admin password"
+              autoComplete="current-password"
+              required
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="action"
+            disabled={loginSubmitting}
+            style={{ width: '100%', justifyContent: 'center', marginTop: '8px', padding: '12px 16px', fontSize: '14px' }}
+          >
+            <Lock size={16} />
+            {loginSubmitting ? 'Signing In...' : 'Sign In'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="shell">
       <aside>
@@ -925,7 +1120,29 @@ function App() {
             </button>
           ))}
         </nav>
-        <div className="foot">BYTALK · Operations Portal</div>
+        <div className="foot" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div>BYTALK · {adminUsername || 'Admin'}</div>
+          <button
+            type="button"
+            onClick={() => handleAdminLogout('')}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '6px',
+              background: '#1E293B',
+              color: '#CBD5E1',
+              border: '1px solid #334155',
+              borderRadius: '8px',
+              padding: '8px 12px',
+              fontSize: '12px',
+              fontWeight: '600',
+              cursor: 'pointer',
+            }}
+          >
+            <LogOut size={14} /> Sign Out
+          </button>
+        </div>
       </aside>
 
       <main>
@@ -1477,6 +1694,18 @@ function App() {
                                   <Crown size={14} /> Grant PRO
                                 </button>
                               )}
+
+                              <button
+                                className="action"
+                                style={{ backgroundColor: '#991B1B', padding: '6px 10px', fontSize: '12px' }}
+                                title="Delete user permanently"
+                                onClick={() => {
+                                  setDeletingUser(u);
+                                  setShowDeleteUserModal(true);
+                                }}
+                              >
+                                <Trash2 size={14} /> Delete
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -1546,18 +1775,38 @@ function App() {
                         </td>
                         <td>
                           <div style={{ fontFamily: 'monospace', fontSize: '11px', color: '#475569' }}>
-                            {s.providerEventId || '—'}
+                            {s.providerEventId || s.purchaseId || '—'}
                           </div>
                           <small style={{ color: '#94A3B8' }}>{s.provider || 'razorpay'}</small>
                         </td>
-                        <td>{new Date(s.createdAt).toLocaleString()}</td>
+                        <td>
+                          {(s.createdAt || s.startedAt)
+                            ? new Date(s.createdAt || s.startedAt).toLocaleString()
+                            : '—'}
+                        </td>
                         <td>
                           {s.expiresAt ? new Date(s.expiresAt).toLocaleDateString() : '—'}
                         </td>
                         <td>
                           <span style={{
-                            padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: '700',
-                            backgroundColor: '#ECFDF5', color: '#059669'
+                            padding: '3px 8px',
+                            borderRadius: '6px',
+                            fontSize: '11px',
+                            fontWeight: '700',
+                            backgroundColor: s.status === 'failed'
+                              ? '#FEE2E2'
+                              : s.status === 'expired'
+                                ? '#FEF3C7'
+                                : s.status === 'pending'
+                                  ? '#E0E7FF'
+                                  : '#ECFDF5',
+                            color: s.status === 'failed'
+                              ? '#DC2626'
+                              : s.status === 'expired'
+                                ? '#D97706'
+                                : s.status === 'pending'
+                                  ? '#4F46E5'
+                                  : '#059669',
                           }}>
                             {s.status || 'Active'}
                           </span>
@@ -2095,7 +2344,7 @@ function App() {
           </div>
         )}
 
-        {/* 2. DELETE CONFIRMATION MODAL */}
+        {/* 2. DELETE CARD CONFIRMATION MODAL */}
         {showDeleteCardModal && deletingCard && (
           <div className="modal-backdrop">
             <div className="modal-box" style={{ maxWidth: '440px' }}>
@@ -2124,6 +2373,44 @@ function App() {
                   onClick={confirmDeleteCard}
                 >
                   {cardDeleting ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 2B. DELETE USER CONFIRMATION MODAL */}
+        {showDeleteUserModal && deletingUser && (
+          <div className="modal-backdrop">
+            <div className="modal-box" style={{ maxWidth: '440px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: '#DC2626', marginBottom: '14px' }}>
+                <AlertTriangle size={24} />
+                <h4 style={{ margin: 0, fontSize: '18px' }}>Delete User Permanently?</h4>
+              </div>
+              <p style={{ color: '#475569', fontSize: '14px', lineHeight: '1.5' }}>
+                Are you sure you want to permanently delete <strong>{deletingUser.name || 'this user'}</strong> ({deletingUser.email || deletingUser.id})?
+                This removes their account, friendships, messages, and call history.
+              </p>
+              <div className="modal-actions" style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button
+                  type="button"
+                  className="action"
+                  style={{ backgroundColor: '#64748B' }}
+                  onClick={() => {
+                    setShowDeleteUserModal(false);
+                    setDeletingUser(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="action"
+                  style={{ backgroundColor: '#DC2626' }}
+                  disabled={userDeleting}
+                  onClick={confirmDeleteUser}
+                >
+                  {userDeleting ? 'Deleting...' : 'Delete User'}
                 </button>
               </div>
             </div>
@@ -2536,7 +2823,7 @@ function App() {
                     <div className="home-card-image-preview-row">
                       <img
                         className="home-card-image-preview"
-                        src={homeCardForm.imageData || `${API}${homeCardForm.imageUrl}`}
+                        src={homeCardForm.imageData || `${activeAdminApiBase}${homeCardForm.imageUrl}`}
                         alt="Home card preview"
                       />
                       <button

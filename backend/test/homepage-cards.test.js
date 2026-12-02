@@ -35,11 +35,24 @@ test('Homepage Cards: GET /api/homepage-cards returns seeded published cards', a
 
 test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', async () => {
   const uniqueId = 'test_card_' + Date.now();
+  const adminLogin = await fetch(`${BASE_URL}/api/admin/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: process.env.ADMIN_USERNAME || 'aparaitech',
+      password: process.env.ADMIN_PASSWORD || '12345678',
+    }),
+  }).then((r) => r.json());
+  assert.ok(adminLogin.token, 'Expected admin login token');
+  const adminHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${adminLogin.token}`,
+  };
 
   // 1. Validation check: Missing title should fail
   const failRes = await fetch(`${BASE_URL}/api/admin/homepage-cards`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ id: uniqueId }),
   });
   assert.strictEqual(failRes.status, 400, 'Expected 400 for missing title');
@@ -47,7 +60,7 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // 2. Create new homepage card
   const createRes = await fetch(`${BASE_URL}/api/admin/homepage-cards`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({
       id: uniqueId,
       title: 'Food & Cooking Adventures',
@@ -80,7 +93,7 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // 4. Update the card
   const updateRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({
       title: 'Global Food & Cooking Culture',
       bars: 3,
@@ -96,7 +109,7 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // 5. Toggle visibility to Hidden
   const hideRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}/publish`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ published: false }),
   });
   assert.strictEqual(hideRes.status, 200);
@@ -109,7 +122,9 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   assert.strictEqual(hiddenInPublic, undefined, 'Hidden card must not be returned to learners');
 
   // But still visible to Admin
-  const adminCards = await fetch(`${BASE_URL}/api/admin/homepage-cards`).then((r) => r.json());
+  const adminCards = await fetch(`${BASE_URL}/api/admin/homepage-cards`, {
+    headers: { Authorization: `Bearer ${adminLogin.token}` },
+  }).then((r) => r.json());
   const hiddenInAdmin = adminCards.cards.find((c) => c.id === uniqueId);
   assert.ok(hiddenInAdmin, 'Hidden card must remain visible to admin');
   assert.strictEqual(hiddenInAdmin.published, false);
@@ -117,7 +132,7 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // 6. Re-publish the card
   const publishRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}/publish`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
   });
   const publishData = await publishRes.json();
   assert.strictEqual(publishData.published, true);
@@ -125,7 +140,7 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // 6b. Toggle Lock / Unlock (Require PRO access)
   const lockRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}/lock`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ isLocked: true }),
   });
   assert.strictEqual(lockRes.status, 200);
@@ -139,7 +154,7 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // Unlock the card
   const unlockRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}/lock`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ isLocked: false }),
   });
   assert.strictEqual(unlockRes.status, 200);
@@ -153,7 +168,7 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // 7. Reorder card
   const reorderRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/reorder`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: adminHeaders,
     body: JSON.stringify({ id: uniqueId, direction: 'up' }),
   });
   assert.strictEqual(reorderRes.status, 200);
@@ -161,18 +176,23 @@ test('Homepage Cards: Admin CRUD, Reordering, Visibility and Audit Logging', asy
   // 8. Delete the card
   const deleteRes = await fetch(`${BASE_URL}/api/admin/homepage-cards/${uniqueId}`, {
     method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminLogin.token}` },
   });
   assert.strictEqual(deleteRes.status, 200);
   const deleteData = await deleteRes.json();
   assert.ok(deleteData.ok);
 
   // Verify card is deleted
-  const adminAfterDelete = await fetch(`${BASE_URL}/api/admin/homepage-cards`).then((r) => r.json());
+  const adminAfterDelete = await fetch(`${BASE_URL}/api/admin/homepage-cards`, {
+    headers: { Authorization: `Bearer ${adminLogin.token}` },
+  }).then((r) => r.json());
   const stillExists = adminAfterDelete.cards.find((c) => c.id === uniqueId);
   assert.strictEqual(stillExists, undefined, 'Card should be deleted from DB');
 
   // Verify audit log has recorded the actions
-  const auditRes = await fetch(`${BASE_URL}/api/admin/audit`).then((r) => r.json());
+  const auditRes = await fetch(`${BASE_URL}/api/admin/audit`, {
+    headers: { Authorization: `Bearer ${adminLogin.token}` },
+  }).then((r) => r.json());
   assert.ok(Array.isArray(auditRes.auditLogs));
   const cardAudits = auditRes.auditLogs.filter((a) => a.target && a.target.includes(uniqueId));
   assert.ok(cardAudits.length >= 2, 'Expected audit logs for card creation/deletion');
