@@ -1,37 +1,19 @@
 import React from 'react';
 import { registerRootComponent } from 'expo';
 import { View, Text, TouchableOpacity, StyleSheet, SafeAreaView, StatusBar } from 'react-native';
+import App from './App';
 
-let AppComponent = null;
-let initialBootError = null;
-try {
-  AppComponent = require('./App').default;
-} catch (bootErr) {
-  console.error('[BYTALK BootError]', bootErr?.message || bootErr, bootErr?.stack);
-  initialBootError = bootErr;
-}
-
-const fatalListeners = new Set();
-let latestFatalError = initialBootError;
-
-// Global error handler to prevent silent black-screen crashes on Android release builds
+// Global error handler to prevent native crash on Android release builds
 if (typeof global !== 'undefined' && global.ErrorUtils) {
   const originalHandler = global.ErrorUtils.getGlobalHandler();
   global.ErrorUtils.setGlobalHandler((error, isFatal) => {
     console.error('[BYTALK GlobalError]', isFatal ? 'FATAL' : 'NON-FATAL', error?.message || error, error?.stack);
-    if (isFatal) {
-      latestFatalError = error;
-      fatalListeners.forEach((listener) => {
-        try {
-          listener(error);
-        } catch {}
-      });
+    if (!isFatal) {
+      return;
     }
-    if (__DEV__ && originalHandler) {
-      try {
-        originalHandler(error, isFatal);
-      } catch {}
-    }
+    try {
+      if (originalHandler) originalHandler(error, false);
+    } catch {}
   });
 }
 
@@ -91,8 +73,7 @@ class RootErrorBoundary extends React.Component {
         </SafeAreaView>
       );
     }
-    const LoadedApp = AppComponent;
-    return <LoadedApp {...this.props} />;
+    return <App {...this.props} />;
   }
 }
 
