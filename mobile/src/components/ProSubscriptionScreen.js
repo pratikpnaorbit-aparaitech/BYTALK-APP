@@ -69,7 +69,7 @@ export const PRO_FAQS = [
   },
   {
     q: 'What features do I get with PRO?',
-    a: 'You get unlimited AI Partner conversations with ARYA, HD video calling, unlimited practice sessions, access to all interview topics, and priority matching with native speakers worldwide.',
+    a: 'You get unlimited AI Partner conversations, HD video calling, unlimited practice sessions, access to all interview topics, and priority matching with native speakers worldwide.',
   },
   {
     q: 'Can I get a refund if I am not satisfied?',
@@ -154,6 +154,8 @@ export default function ProSubscriptionScreen({
   // Auto-verify when returning to app from PhonePe / Paytm / GPay / Browser
   useEffect(() => {
     const checkPendingPayment = async () => {
+      if (!activeAuthToken) return;
+
       let session = pendingPaymentSessionRef.current;
       if (!session && typeof window !== 'undefined' && window.localStorage) {
         try {
@@ -213,7 +215,7 @@ export default function ProSubscriptionScreen({
         document.removeEventListener('visibilitychange', checkPendingPayment);
       }
     };
-  }, [onRequest]);
+  }, [activeAuthToken, onRequest]);
 
   const selectedPlan = activePlans.find((p) => p.id === selectedPlanId) || activePlans[0] || PRO_PLANS[0];
   const discountRate = couponApplied ? 0.25 : 0;
@@ -459,7 +461,7 @@ export default function ProSubscriptionScreen({
                 PRO Membership Active
               </Text>
               <Text style={{ fontSize: 12, color: '#047857', marginTop: 2 }}>
-                Unlimited ARYA AI, HD 1-on-1 Video Calling & All Topics unlocked!
+                Unlimited AI, HD 1-on-1 Video Calling & All Topics unlocked!
               </Text>
             </View>
           </View>
@@ -663,7 +665,7 @@ export default function ProSubscriptionScreen({
 
             <View style={{ width: '100%', backgroundColor: '#F8F9FE', borderRadius: 14, padding: 14, marginBottom: 20, gap: 10 }}>
               {[
-                'Unlimited ARYA AI Speaking Partner',
+                'Unlimited AI Speaking Partner',
                 'HD 1-on-1 Video Calling Practice',
                 'All Interview Practice Topics',
                 'Priority Matching with Native Speakers',

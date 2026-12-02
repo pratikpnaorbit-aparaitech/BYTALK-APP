@@ -23,10 +23,31 @@ import {
   ToggleRight,
   Check,
   ArrowRight,
+  House,
 } from 'lucide-react';
 import './style.css';
 
-const API = (import.meta.env.VITE_API_URL || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
+const API = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+
+const EMPTY_HOME_CARD_FORM = {
+  title: '',
+  category: 'General',
+  level: 'Easy',
+  graphic: '',
+  icon: 'chatbubbles',
+  color: '#8B5CF6',
+  bgColor: '#F5F3FF',
+  starterPrompt: '',
+  imageUrl: '',
+  imageData: '',
+};
+
+const MAX_HOME_CARD_IMAGE_BYTES = 5 * 1024 * 1024;
+const ACCEPTED_HOME_CARD_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+function newHomeContentId(prefix) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function App() {
   const [tab, setTab] = useState('Overview');
@@ -37,6 +58,12 @@ function App() {
   const [rooms, setRooms] = useState([]);
   const [reports, setReports] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [homeContent, setHomeContent] = useState({ sections: [] });
+  const [homeContentSubmitting, setHomeContentSubmitting] = useState(false);
+  const [showHomeCardModal, setShowHomeCardModal] = useState(false);
+  const [editingHomeTopicId, setEditingHomeTopicId] = useState(null);
+  const [homeCardForm, setHomeCardForm] = useState({ ...EMPTY_HOME_CARD_FORM });
+  const [homeCardImageReading, setHomeCardImageReading] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -77,7 +104,7 @@ function App() {
   async function load() {
     setLoading(true);
     try {
-      const [sRes, uRes, subRes, pRes, rRes, repRes, audRes] = await Promise.all([
+      const [sRes, uRes, subRes, pRes, rRes, repRes, audRes, homeRes] = await Promise.all([
         fetch(`${API}/api/stats`).then((r) => r.json()),
         fetch(`${API}/api/admin/users`).then((r) => r.json()).catch(() => fetch(`${API}/api/users`).then((r) => r.json())),
         fetch(`${API}/api/admin/subscriptions`).then((r) => r.json()).catch(() => ({ subscriptions: [] })),
@@ -85,6 +112,7 @@ function App() {
         fetch(`${API}/api/rooms`).then((r) => r.json()),
         fetch(`${API}/api/reports`).then((r) => r.json()),
         fetch(`${API}/api/admin/audit`).then((r) => r.json()).catch(() => ({ auditLogs: [] })),
+        fetch(`${API}/api/admin/home-content`).then((r) => r.json()).catch(() => ({ sections: [] })),
       ]);
 
       setStats(sRes || {});
@@ -94,12 +122,188 @@ function App() {
       setRooms(Array.isArray(rRes) ? rRes : []);
       setReports(Array.isArray(repRes) ? repRes : []);
       setAuditLogs(audRes.auditLogs || []);
+      setHomeContent({ sections: Array.isArray(homeRes.sections) ? homeRes.sections : [] });
       setError('');
     } catch {
       setError('Backend unreachable. Ensure backend is running on port 4000.');
     } finally {
       setLoading(false);
     }
+  }
+
+  function updateHomeTopic(topicId, changes) {
+    setHomeContent((current) => ({
+      ...current,
+      sections: current.sections.map((section) => ({
+        ...section,
+        topics: section.topics.map((topic) => topic.id === topicId ? { ...topic, ...changes } : topic),
+      })),
+    }));
+  }
+
+  function moveHomeItem(items, index, offset) {
+    const targetIndex = index + offset;
+    if (targetIndex < 0 || targetIndex >= items.length) return items;
+    const updated = [...items];
+    [updated[index], updated[targetIndex]] = [updated[targetIndex], updated[index]];
+    return updated;
+  }
+
+  function moveHomeTopic(index, offset) {
+    setHomeContent((current) => {
+      const topics = current.sections.flatMap((section) => section.topics);
+      return {
+        sections: [{ id: 'home-cards', title: 'Home', enabled: true, topics: moveHomeItem(topics, index, offset) }],
+      };
+    });
+  }
+
+  function openAddHomeCard() {
+    setEditingHomeTopicId(null);
+    setHomeCardForm({ ...EMPTY_HOME_CARD_FORM });
+    setShowHomeCardModal(true);
+  }
+
+  function chooseHomeCardImage(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!ACCEPTED_HOME_CARD_IMAGE_TYPES.has(file.type)) {
+      setError('Choose a PNG, JPEG, or WebP image.');
+      return;
+    }
+    if (file.size > MAX_HOME_CARD_IMAGE_BYTES) {
+      setError('Home card images must be 5 MB or smaller.');
+      return;
+    }
+
+    const reader = new FileReader();
+    setHomeCardImageReading(true);
+    reader.onerror = () => {
+      setHomeCardImageReading(false);
+      setError('Could not read the selected image.');
+    };
+    reader.onload = () => {
+      setHomeCardImageReading(false);
+      if (typeof reader.result !== 'string') {
+        setError('Could not read the selected image.');
+        return;
+      }
+      setHomeCardForm((current) => ({ ...current, imageData: reader.result }));
+      setError('');
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function openEditHomeCard(topic) {
+    setEditingHomeTopicId(topic.id);
+    setHomeCardForm({
+      title: topic.title || '',
+      category: topic.category || 'General',
+      level: topic.level || 'Easy',
+      graphic: topic.graphic || '',
+      icon: topic.icon || 'chatbubbles',
+      color: topic.color || '#8B5CF6',
+      bgColor: topic.bgColor || '#F5F3FF',
+      starterPrompt: topic.starterPrompt || '',
+      imageUrl: topic.imageUrl || '',
+      imageData: '',
+    });
+    setShowHomeCardModal(true);
+  }
+
+  async function saveHomeCard(event) {
+    event.preventDefault();
+    const { imageData, ...formValues } = homeCardForm;
+    const card = {
+      ...formValues,
+      title: formValues.title.trim(),
+      category: formValues.category.trim() || 'General',
+      starterPrompt: formValues.starterPrompt.trim(),
+    };
+    if (!card.title || !card.starterPrompt) {
+      alert('Card title and conversation starter are required.');
+      return;
+    }
+
+    if (imageData) {
+      setHomeContentSubmitting(true);
+      try {
+        const response = await fetch(`${API}/api/admin/home-card-images`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image: imageData }),
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          setError(result.error || 'Failed to upload the card image.');
+          return;
+        }
+        card.imageUrl = result.imageUrl;
+      } catch {
+        setError('Network error while uploading the card image.');
+        return;
+      } finally {
+        setHomeContentSubmitting(false);
+      }
+    }
+
+    let updatedSections;
+    if (editingHomeTopicId) {
+      updatedSections = homeContent.sections.map((section) => ({
+        ...section,
+        topics: section.topics.map((topic) => topic.id === editingHomeTopicId ? { ...topic, ...card } : topic),
+      }));
+    } else {
+      const id = newHomeContentId('topic');
+      const section = homeContent.sections[0] || { id: 'home-cards', title: 'Home', enabled: true, topics: [] };
+      updatedSections = [{
+        ...section,
+        topics: [...(section.topics || []), { id, ...card, enabled: true }],
+      }];
+    }
+
+    if (await persistHomeContent({ sections: updatedSections })) {
+      setShowHomeCardModal(false);
+    }
+  }
+
+  function removeHomeTopic(topicId) {
+    setHomeContent((current) => ({
+      sections: current.sections.map((section) => ({
+        ...section,
+        topics: section.topics.filter((topic) => topic.id !== topicId),
+      })),
+    }));
+  }
+
+  async function persistHomeContent(content, successMessage = '') {
+    setHomeContentSubmitting(true);
+    try {
+      const response = await fetch(`${API}/api/admin/home-content`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(content),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setError(result.error || 'Failed to publish home content.');
+        return false;
+      }
+      setHomeContent(result.homeContent);
+      setError('');
+      if (successMessage) alert(successMessage);
+      return true;
+    } catch {
+      setError('Network error while publishing home content.');
+      return false;
+    } finally {
+      setHomeContentSubmitting(false);
+    }
+  }
+
+  async function publishHomeContent() {
+    await persistHomeContent(homeContent, 'Home page cards published.');
   }
 
   useEffect(() => {
@@ -188,7 +392,7 @@ function App() {
       badgeBg: '#FFEDD5',
       unitText: '',
       featuresText: [
-        'Unlimited ARYA AI practice conversations',
+        'Unlimited AI practice conversations',
         'HD 1-on-1 Video Calling with native speakers',
         'All interview & daily conversation topics',
         'Priority matching with global speakers',
@@ -256,7 +460,7 @@ function App() {
         badgeBg: planForm.badgeBg,
         unitText: planForm.unitText.trim() || `/${planForm.duration.trim() || planForm.name.trim()}`,
         features: features.length > 0 ? features : [
-          'Unlimited ARYA AI practice conversations',
+          'Unlimited AI practice conversations',
           'HD 1-on-1 Video Calling',
           'All topics unlocked',
         ],
@@ -355,6 +559,7 @@ function App() {
 
   const menu = [
     ['Overview', LayoutDashboard],
+    ['Home Cards', House],
     ['Users', Users],
     ['Subscriptions', CreditCard],
     ['Plans & Pricing', Sparkles],
@@ -362,6 +567,7 @@ function App() {
     ['Reports', ShieldAlert],
     ['Audit Logs', History],
   ];
+  const homeCards = homeContent.sections.flatMap((section) => section.topics);
 
   return (
     <div className="shell">
@@ -944,6 +1150,66 @@ function App() {
           </div>
         )}
 
+        {tab === 'Home Cards' && (
+          <div className="panel home-content-panel">
+            <div className="toolbar">
+              <div>
+                <h3 style={{ margin: '0 0 4px' }}>Home page cards</h3>
+                <p className="muted" style={{ margin: 0 }}>
+                  Adding or editing a card publishes it immediately. Hide, delete, and reorder changes need Publish changes.
+                </p>
+              </div>
+              <div className="home-content-actions">
+                <button type="button" className="action" onClick={openAddHomeCard}>+ Add card</button>
+                <button type="button" className="action" onClick={publishHomeContent} disabled={homeContentSubmitting}>
+                  {homeContentSubmitting ? 'Publishing…' : 'Publish changes'}
+                </button>
+              </div>
+            </div>
+
+            {homeCards.length === 0 && (
+              <p className="muted">No home page cards yet. Add a card to get started.</p>
+            )}
+
+            <ol className="home-card-list">
+              {homeCards.map((topic, topicIndex) => (
+                <li className="home-card-row" key={topic.id}>
+                  <span className="home-card-number">{String(topicIndex + 1).padStart(2, '0')}</span>
+                  <div className="home-card-summary">
+                    <strong>{topic.title || 'Untitled card'}</strong>
+                    <div className="home-card-meta">
+                      <span>{topic.category || 'General'}</span>
+                      <span>{topic.level || 'Easy'}</span>
+                      <span className={`home-card-status ${topic.enabled === false ? 'is-hidden' : ''}`}>
+                        {topic.enabled === false ? 'Hidden' : 'Published'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="home-card-row-actions">
+                    <button type="button" className="home-move" disabled={topicIndex === 0} onClick={() => moveHomeTopic(topicIndex, -1)} aria-label="Move card up">↑</button>
+                    <button type="button" className="home-move" disabled={topicIndex === homeCards.length - 1} onClick={() => moveHomeTopic(topicIndex, 1)} aria-label="Move card down">↓</button>
+                    <button
+                      type="button"
+                      className="home-status-toggle"
+                      onClick={() => updateHomeTopic(topic.id, { enabled: topic.enabled === false })}
+                    >
+                      {topic.enabled === false ? 'Publish' : 'Hide'}
+                    </button>
+                    <button type="button" className="home-card-icon-button" onClick={() => openEditHomeCard(topic)} aria-label={`Edit ${topic.title}`}>
+                      <Edit2 size={15} />
+                      <span>Edit</span>
+                    </button>
+                    <button type="button" className="home-card-icon-button is-delete" onClick={() => removeHomeTopic(topic.id)} aria-label={`Remove ${topic.title}`}>
+                      <Trash2 size={15} />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+
         {/* 5. ROOMS TAB */}
         {tab === 'Rooms' && (
           <div className="panel">
@@ -1364,7 +1630,7 @@ function App() {
                     outline: 'none',
                     resize: 'vertical',
                   }}
-                  placeholder="Unlimited ARYA AI practice conversations&#10;HD 1-on-1 Video Calling&#10;Interview Prep Topics"
+                  placeholder="Unlimited AI practice conversations&#10;HD 1-on-1 Video Calling&#10;Interview Prep Topics"
                 />
               </div>
 
@@ -1443,6 +1709,157 @@ function App() {
                 </button>
               </div>
             </div>
+          </div>
+        )}
+
+        {showHomeCardModal && (
+          <div
+            className="modal-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setShowHomeCardModal(false);
+            }}
+          >
+            <form className="modal-box home-card-modal" onSubmit={saveHomeCard} role="dialog" aria-modal="true" aria-labelledby="home-card-modal-title">
+              <div className="home-card-modal-heading">
+                <div>
+                  <small>HOME PAGE</small>
+                  <h4 id="home-card-modal-title">{editingHomeTopicId ? 'Edit card' : 'Add a new card'}</h4>
+                </div>
+                <button type="button" className="home-card-close" onClick={() => setShowHomeCardModal(false)} aria-label="Close form">
+                  ×
+                </button>
+              </div>
+
+              <div className="home-card-form-grid">
+                <label className="home-card-form-field">
+                  Card title
+                  <input
+                    className="home-content-input"
+                    maxLength={80}
+                    required
+                    autoFocus
+                    value={homeCardForm.title}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, title: event.target.value })}
+                    placeholder="e.g. Talk about your favorite food"
+                  />
+                </label>
+                <label className="home-card-form-field">
+                  Category
+                  <input
+                    className="home-content-input"
+                    maxLength={60}
+                    required
+                    value={homeCardForm.category}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, category: event.target.value })}
+                    placeholder="e.g. General"
+                  />
+                </label>
+                <label className="home-card-form-field">
+                  Difficulty level
+                  <select
+                    className="home-content-input"
+                    value={homeCardForm.level}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, level: event.target.value })}
+                  >
+                    <option>Easy</option>
+                    <option>Medium</option>
+                    <option>Hard</option>
+                  </select>
+                </label>
+                <label className="home-card-form-field">
+                  Card illustration
+                  <select
+                    className="home-content-input"
+                    value={homeCardForm.graphic}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, graphic: event.target.value })}
+                  >
+                    <option value="">Use icon</option>
+                    <option value="people_chatting">People chatting</option>
+                    <option value="person_walking">Person walking</option>
+                    <option value="classroom_board">Classroom board</option>
+                    <option value="child_balloon">Childhood memory</option>
+                    <option value="travel_world">Travel</option>
+                    <option value="headphones_music">Music</option>
+                    <option value="interview_handshake">Interview</option>
+                    <option value="job_interview">Job interview</option>
+                    <option value="strengths_weaknesses">Strengths and weaknesses</option>
+                    <option value="career_aspirations">Career aspirations</option>
+                  </select>
+                </label>
+                <div className="home-card-form-field is-wide">
+                  <label htmlFor="home-card-image">Card image (optional)</label>
+                  <input
+                    id="home-card-image"
+                    className="home-content-input"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={chooseHomeCardImage}
+                  />
+                  <small>PNG, JPEG, or WebP; maximum 5 MB. This image replaces the illustration on this card only.</small>
+                  {(homeCardForm.imageData || homeCardForm.imageUrl) && (
+                    <div className="home-card-image-preview-row">
+                      <img
+                        className="home-card-image-preview"
+                        src={homeCardForm.imageData || `${API}${homeCardForm.imageUrl}`}
+                        alt="Home card preview"
+                      />
+                      <button
+                        type="button"
+                        className="home-card-cancel"
+                        onClick={() => setHomeCardForm((current) => ({ ...current, imageUrl: '', imageData: '' }))}
+                      >
+                        Remove image
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <label className="home-card-form-field">
+                  Icon name
+                  <input
+                    className="home-content-input"
+                    maxLength={40}
+                    value={homeCardForm.icon}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, icon: event.target.value })}
+                    placeholder="chatbubbles"
+                  />
+                </label>
+                <label className="home-card-form-field home-card-color-field">
+                  Card color
+                  <input
+                    type="color"
+                    value={homeCardForm.color}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, color: event.target.value })}
+                  />
+                </label>
+                <label className="home-card-form-field home-card-color-field">
+                  Background color
+                  <input
+                    type="color"
+                    value={homeCardForm.bgColor}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, bgColor: event.target.value })}
+                  />
+                </label>
+                <label className="home-card-form-field is-wide">
+                  Conversation starter
+                  <textarea
+                    className="home-content-input"
+                    maxLength={500}
+                    rows={4}
+                    required
+                    value={homeCardForm.starterPrompt}
+                    onChange={(event) => setHomeCardForm({ ...homeCardForm, starterPrompt: event.target.value })}
+                    placeholder="What should the AI ask the learner?"
+                  />
+                </label>
+              </div>
+
+              <div className="modal-actions">
+                <button type="button" className="home-card-cancel" onClick={() => setShowHomeCardModal(false)}>Cancel</button>
+                <button type="submit" className="action" disabled={homeContentSubmitting || homeCardImageReading}>
+                  {homeCardImageReading ? 'Reading image…' : homeContentSubmitting ? 'Saving…' : editingHomeTopicId ? 'Save changes' : 'Add card'}
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </main>

@@ -75,8 +75,8 @@ export default function ProfileScreen({
   onPressGetPro,
   onUpdateProfile,
   onLogout,
-  aryaSettings,
-  onUpdateAryaSettings,
+  aiSettings,
+  onUpdateAiSettings,
   isPro = false,
   subscription = null,
 }) {
@@ -92,6 +92,7 @@ export default function ProfileScreen({
 
   const [editName, setEditName] = useState(user?.displayName || user?.name || '');
   const [editEmail, setEditEmail] = useState(user?.email || '');
+  const [editGender, setEditGender] = useState(user?.gender || '');
   const [showLanguageModal, setShowLanguageModal] = useState(false);
   const [giftClaimed, setGiftClaimed] = useState(false);
 
@@ -102,10 +103,11 @@ export default function ProfileScreen({
     if (user?.email) {
       setEditEmail(user.email);
     }
+    setEditGender(user?.gender || '');
     if (user?.profilePhotoUrl) {
       setSelectedAvatarUrl(user.profilePhotoUrl);
     }
-  }, [user?.name, user?.displayName, user?.email, user?.profilePhotoUrl]);
+  }, [user?.name, user?.displayName, user?.email, user?.gender, user?.profilePhotoUrl]);
 
   // Subscription remaining days calculation
   const hasActiveSub = isPro || subscription?.active === true || ['basic', 'plus', 'pro', '1month', '3months', '1year'].includes(subscription?.plan?.id);
@@ -138,15 +140,15 @@ export default function ProfileScreen({
     }
   };
 
-  // ARYA Voice Settings
-  const voice = aryaSettings?.voice || 'FEMALE';
-  const voiceSpeed = aryaSettings?.speed || '1x';
-  const nativeLang = aryaSettings?.nativeLanguage || user?.nativeLanguage || 'Other (English)';
+  // AI voice settings
+  const voice = aiSettings?.voice || 'FEMALE';
+  const voiceSpeed = aiSettings?.speed || '1x';
+  const nativeLang = aiSettings?.nativeLanguage || user?.nativeLanguage || 'Other (English)';
 
   const toggleVoice = () => {
     const nextVoice = voice === 'FEMALE' ? 'MALE' : 'FEMALE';
-    if (onUpdateAryaSettings) {
-      onUpdateAryaSettings({ ...aryaSettings, voice: nextVoice });
+    if (onUpdateAiSettings) {
+      onUpdateAiSettings({ ...aiSettings, voice: nextVoice });
     }
   };
 
@@ -154,8 +156,8 @@ export default function ProfileScreen({
     const speeds = ['0.75x', '1x', '1.25x'];
     const idx = speeds.indexOf(voiceSpeed);
     const nextSpeed = speeds[(idx + 1) % speeds.length];
-    if (onUpdateAryaSettings) {
-      onUpdateAryaSettings({ ...aryaSettings, speed: nextSpeed });
+    if (onUpdateAiSettings) {
+      onUpdateAiSettings({ ...aiSettings, speed: nextSpeed });
     }
   };
 
@@ -188,18 +190,24 @@ export default function ProfileScreen({
     setShowAvatarModal(false);
   };
 
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
     if (!editName.trim()) {
       Alert.alert('Validation Error', 'Please enter your name.');
       return;
     }
+    if (!['male', 'female'].includes(editGender)) {
+      Alert.alert('Validation Error', 'Please select your profile gender so others can find you when matching.');
+      return;
+    }
     if (onUpdateProfile) {
-      onUpdateProfile({
+      const saved = await onUpdateProfile({
         name: editName.trim(),
         displayName: editName.trim(),
         email: editEmail.trim(),
         profilePhotoUrl: selectedAvatarUrl,
+        gender: editGender,
       });
+      if (saved === false) return;
     }
     setShowEditModal(false);
   };
@@ -344,8 +352,8 @@ export default function ProfileScreen({
             <View style={styles.activeSubFooter}>
               <Text style={styles.activeSubFeatures}>
                 {isBasicOnly
-                  ? '✓ 1-on-1 Voice Calling • Unlimited ARYA AI'
-                  : '✓ Unlimited ARYA AI • HD Video Calling • Priority Match'}
+                  ? '✓ 1-on-1 Voice Calling • Unlimited AI practice'
+                  : '✓ Unlimited AI practice • HD Video Calling • Priority Match'}
               </Text>
               <TouchableOpacity
                 onPress={onPressGetPro}
@@ -362,7 +370,7 @@ export default function ProfileScreen({
             <View>
               <Text style={styles.proBannerTitle}>BYTALK Pro</Text>
               <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-                Unlimited Calls & ARYA AI Practice
+                Unlimited Calls & AI Practice
               </Text>
             </View>
             <TouchableOpacity
@@ -383,12 +391,12 @@ export default function ProfileScreen({
           </View>
         )}
 
-        {/* ARYA Settings Header */}
-        <Text style={styles.sectionHeader}>ARYA Settings</Text>
+        {/* AI Settings Header */}
+        <Text style={styles.sectionHeader}>AI Settings</Text>
 
-        {/* ARYA Settings White Box */}
+        {/* AI Settings White Box */}
         <View style={styles.settingsBox}>
-          {/* Row 1: ARYA Voice */}
+          {/* Row 1: AI Voice */}
           <TouchableOpacity
             onPress={toggleVoice}
             style={styles.settingRow}
@@ -396,7 +404,7 @@ export default function ProfileScreen({
           >
             <View style={styles.settingLeft}>
               <Ionicons name="volume-medium-outline" size={22} color="#6C5CE7" />
-              <Text style={styles.settingLabel}>ARYA Voice</Text>
+              <Text style={styles.settingLabel}>AI Voice</Text>
             </View>
             <View style={styles.settingRight}>
               <Text style={styles.settingValue}>{voice}</Text>
@@ -406,7 +414,7 @@ export default function ProfileScreen({
 
           <View style={styles.settingDivider} />
 
-          {/* Row 2: ARYA Voice Speed */}
+          {/* Row 2: AI Voice Speed */}
           <TouchableOpacity
             onPress={cycleVoiceSpeed}
             style={styles.settingRow}
@@ -414,7 +422,7 @@ export default function ProfileScreen({
           >
             <View style={styles.settingLeft}>
               <Ionicons name="speedometer-outline" size={22} color="#6C5CE7" />
-              <Text style={styles.settingLabel}>ARYA Voice Speed</Text>
+              <Text style={styles.settingLabel}>AI Voice Speed</Text>
             </View>
             <View style={styles.settingRight}>
               <Text style={styles.settingValue}>{voiceSpeed}</Text>
@@ -725,6 +733,31 @@ export default function ProfileScreen({
               placeholderTextColor="#94A3B8"
             />
 
+            <Text style={styles.inputLabel}>Your Profile Gender</Text>
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+              {['male', 'female'].map((gender) => (
+                <TouchableOpacity
+                  key={gender}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: editGender === gender }}
+                  onPress={() => setEditGender(gender)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 11,
+                    borderRadius: 10,
+                    alignItems: 'center',
+                    borderWidth: 1,
+                    borderColor: editGender === gender ? '#5843E8' : '#E2E8F0',
+                    backgroundColor: editGender === gender ? '#F3F0FF' : '#FFFFFF',
+                  }}
+                >
+                  <Text style={{ color: '#1E293B', fontSize: 14, fontWeight: '700' }}>
+                    {gender.charAt(0).toUpperCase() + gender.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
             <TouchableOpacity
               onPress={handleSaveProfile}
               style={styles.saveProfileBtn}
@@ -775,8 +808,8 @@ export default function ProfileScreen({
                 <TouchableOpacity
                   key={lang}
                   onPress={() => {
-                    if (onUpdateAryaSettings) {
-                      onUpdateAryaSettings({ ...aryaSettings, nativeLanguage: lang });
+                    if (onUpdateAiSettings) {
+                      onUpdateAiSettings({ ...aiSettings, nativeLanguage: lang });
                     }
                     setShowLanguageModal(false);
                   }}

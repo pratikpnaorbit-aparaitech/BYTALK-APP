@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
+  Image,
   TouchableOpacity,
   ScrollView,
   StyleSheet,
@@ -139,7 +140,7 @@ export const INTERVIEW_TOPICS = [
 ];
 
 // Rich, multi-layered professional illustrations matching reference Image 1
-function CardIllustration({ type, color }) {
+function CardIllustration({ type, color, icon }) {
   switch (type) {
     case 'people_chatting':
       return (
@@ -365,22 +366,25 @@ function CardIllustration({ type, color }) {
     default:
       return (
         <View style={styles.illustrationBox}>
-          <Ionicons name="chatbubbles" size={34} color={color || '#8B5CF6'} />
+          <Ionicons name={icon || 'chatbubbles'} size={34} color={color || '#8B5CF6'} />
         </View>
       );
   }
 }
 
-export default function AryaHomeScreen({
+export default function HomeScreen({
   user,
   onSelectTopic,
   onPressGetPro,
   onPressHistory,
   isPro = false,
   freeCreditsRemaining = 5,
+  request,
+  apiBaseUrl = '',
 }) {
-  const [activeCategory, setActiveCategory] = useState('General'); // 'General' | 'Interview'
+  const [publishedSections, setPublishedSections] = useState(null);
   const [selectedTopic, setSelectedTopic] = useState(null);
+  const [selectedSectionId, setSelectedSectionId] = useState(null);
 
   // Live countdown timer state (hours, minutes, seconds)
   const [timeLeft, setTimeLeft] = useState({ hours: 13, minutes: 15, seconds: 18 });
@@ -401,8 +405,51 @@ export default function AryaHomeScreen({
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    let loading = false;
+    if (!request) return undefined;
+
+    const loadPublishedSections = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const content = await request('home-content');
+        if (!cancelled && Array.isArray(content.sections)) setPublishedSections(content.sections);
+      } catch (error) {
+        if (!cancelled) console.warn('[Home content] Could not load published sections:', error.message);
+      } finally {
+        loading = false;
+      }
+    };
+
+    loadPublishedSections();
+    const refreshTimer = setInterval(loadPublishedSections, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(refreshTimer);
+    };
+  }, [request]);
+
   const format2 = (n) => String(n).padStart(2, '0');
-  const topics = activeCategory === 'General' ? GENERAL_TOPICS : INTERVIEW_TOPICS;
+  const sections = publishedSections || [
+    { id: 'general', title: 'General', topics: GENERAL_TOPICS },
+    { id: 'interview', title: 'Interview', topics: INTERVIEW_TOPICS },
+  ];
+  const displaySections = sections.flatMap((section) => {
+    const topicsByCategory = new Map();
+    section.topics.forEach((topic) => {
+      const title = topic.category || section.title;
+      if (!topicsByCategory.has(title)) topicsByCategory.set(title, []);
+      topicsByCategory.get(title).push(topic);
+    });
+    return Array.from(topicsByCategory, ([title, sectionTopics]) => ({
+      id: `${section.id}-${title}`,
+      title,
+      topics: sectionTopics,
+    }));
+  });
+  const activeSection = displaySections.find((section) => section.id === selectedSectionId) || displaySections[0];
   const selectPracticeMode = (mode) => {
     if (!selectedTopic) return;
     const topic = selectedTopic;
@@ -416,7 +463,7 @@ export default function AryaHomeScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Top Header with History Button (ARYA AI banner removed) */}
+        {/* Top Header with History Button */}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6 }}>
           <View style={styles.creditBadge}>
             <Ionicons name={isPro ? 'infinite' : 'sparkles'} size={14} color={isPro ? '#047857' : '#7C3AED'} />
@@ -436,75 +483,82 @@ export default function AryaHomeScreen({
           </TouchableOpacity>
         </View>
 
-        {/* Tab Switcher: General | Interview */}
-        <View style={styles.tabSwitcherContainer}>
-          <TouchableOpacity
-            onPress={() => setActiveCategory('General')}
-            style={[styles.switcherTab, activeCategory === 'General' && styles.switcherTabActive]}
-            activeOpacity={0.8}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeCategory === 'General' }}
-          >
-            <Text style={[styles.switcherTabText, activeCategory === 'General' && styles.switcherTabTextActive]}>
-              General
-            </Text>
-          </TouchableOpacity>
+        {displaySections.length > 0 && (
+          <View style={styles.sectionTabs} accessibilityRole="tablist">
+            {displaySections.map((section) => {
+              const isSelected = activeSection?.id === section.id;
+              return (
+                <TouchableOpacity
+                  key={section.id}
+                  onPress={() => setSelectedSectionId(section.id)}
+                  style={[styles.sectionTab, isSelected && styles.sectionTabSelected]}
+                  activeOpacity={0.8}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: isSelected }}
+                >
+                  <Text style={[styles.sectionTabText, isSelected && styles.sectionTabTextSelected]}>
+                    {section.title}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
 
-          <TouchableOpacity
-            onPress={() => setActiveCategory('Interview')}
-            style={[styles.switcherTab, activeCategory === 'Interview' && styles.switcherTabActive]}
-            activeOpacity={0.8}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeCategory === 'Interview' }}
-          >
-            <Text style={[styles.switcherTabText, activeCategory === 'Interview' && styles.switcherTabTextActive]}>
-              Interview
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* 2-Column Cards Grid with Floating Crown Badges */}
-        <View style={styles.cardsGrid}>
-          {topics.map((topic) => (
-            <TouchableOpacity
-              key={topic.id}
-              onPress={() => setSelectedTopic(topic)}
-              style={styles.cardItem}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel={`Practice ${topic.title}`}
-            >
-              {/* Crown Badge floating on top center border */}
-              <View style={styles.crownBadgeFloating}>
-                <Text style={styles.crownBadgeEmoji}>👑</Text>
-              </View>
-
-              {/* Top Row: Signal Level Bars + Text */}
-              <View style={styles.cardTopRow}>
-                <View style={styles.levelSignalContainer}>
-                  <View style={styles.signalBarGroup}>
-                    <View style={[styles.signalBar, topic.bars >= 1 && styles.signalBarFilled]} />
-                    <View style={[styles.signalBar, topic.bars >= 2 && styles.signalBarFilled]} />
-                    <View style={[styles.signalBar, topic.bars >= 3 && styles.signalBarFilled]} />
+        {activeSection && (
+          <View style={styles.cardsGrid}>
+            {activeSection.topics.map((topic) => {
+              const levelBars = topic.bars || (topic.level === 'Hard' ? 3 : topic.level === 'Medium' ? 2 : 1);
+              return (
+                <TouchableOpacity
+                  key={topic.id}
+                  onPress={() => setSelectedTopic(topic)}
+                  style={styles.cardItem}
+                  activeOpacity={0.85}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Practice ${topic.title}`}
+                >
+                  {/* Crown Badge floating on top center border */}
+                  <View style={styles.crownBadgeFloating}>
+                    <Text style={styles.crownBadgeEmoji}>👑</Text>
                   </View>
-                  <Text style={styles.levelText}>{topic.level}</Text>
-                </View>
-              </View>
 
-              {/* Graphic Illustration with soft pastel background pill */}
-              <View style={[styles.graphicArea, { backgroundColor: topic.bgColor || '#F8FAFC' }]}>
-                <CardIllustration type={topic.graphic} color={topic.color} />
-              </View>
+                  {/* Top Row: Signal Level Bars + Text */}
+                  <View style={styles.cardTopRow}>
+                    <View style={styles.levelSignalContainer}>
+                      <View style={styles.signalBarGroup}>
+                        <View style={[styles.signalBar, levelBars >= 1 && styles.signalBarFilled]} />
+                        <View style={[styles.signalBar, levelBars >= 2 && styles.signalBarFilled]} />
+                        <View style={[styles.signalBar, levelBars >= 3 && styles.signalBarFilled]} />
+                      </View>
+                      <Text style={styles.levelText}>{topic.level}</Text>
+                    </View>
+                  </View>
 
-              {/* Card Title Box: Fixed height for uniform alignment */}
-              <View style={styles.cardTitleBox}>
-                <Text style={styles.cardTitleText} numberOfLines={2}>
-                  {topic.title}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          ))}
-        </View>
+                  {/* Graphic Illustration with soft pastel background pill */}
+                  <View style={[styles.graphicArea, { backgroundColor: topic.bgColor || '#F8FAFC' }]}>
+                    {topic.imageUrl ? (
+                      <Image
+                        source={{ uri: topic.imageUrl.startsWith('http') ? topic.imageUrl : `${apiBaseUrl}${topic.imageUrl}` }}
+                        style={styles.cardUploadedImage}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <CardIllustration type={topic.graphic} color={topic.color} icon={topic.icon} />
+                    )}
+                  </View>
+
+                  {/* Card Title Box: Fixed height for uniform alignment */}
+                  <View style={styles.cardTitleBox}>
+                    <Text style={styles.cardTitleText} numberOfLines={2}>
+                      {topic.title}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
 
         {/* Bottom padding to leave room for the floating banner */}
         <View style={{ height: 110 }} />
@@ -688,13 +742,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 10,
   },
-  aryaHeaderRow: {
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 10,
   },
-  aryaTitleGroup: {
+  titleGroup: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -750,7 +804,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#38BDF8',
     marginTop: 2,
   },
-  aryaTitleText: {
+  titleText: {
     fontSize: 22,
     fontWeight: '800',
     color: '#1A1D2E',
@@ -887,37 +941,35 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
-  tabSwitcherContainer: {
+  sectionTabs: {
     flexDirection: 'row',
-    backgroundColor: '#F1F0FB',
-    borderRadius: 14,
+    marginTop: 14,
     padding: 4,
-    marginTop: 6,
-    marginBottom: 20,
+    borderRadius: 14,
+    backgroundColor: '#F1F0F8',
   },
-  switcherTab: {
+  sectionTab: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderRadius: 11,
   },
-  switcherTabActive: {
+  sectionTabSelected: {
     backgroundColor: '#FFFFFF',
     shadowColor: '#5843E8',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
-    shadowRadius: 4,
+    shadowRadius: 5,
     elevation: 2,
   },
-  switcherTabText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#718096',
+  sectionTabText: {
+    color: '#64748B',
+    fontSize: 14,
+    fontWeight: '700',
   },
-  switcherTabTextActive: {
-    fontWeight: '800',
-    color: '#5843E8',
+  sectionTabTextSelected: {
+    color: '#5B43D6',
   },
   cardsGrid: {
     flexDirection: 'row',
@@ -1003,6 +1055,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
     marginVertical: 4,
+  },
+  cardUploadedImage: {
+    width: '100%',
+    height: '100%',
   },
   illustrationBox: {
     width: '100%',

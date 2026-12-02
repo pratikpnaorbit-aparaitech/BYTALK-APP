@@ -20,12 +20,15 @@ import { getOnlineObjectIds } from './onlineUserIds.js';
 import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
 import { decodePdfAttachment } from './attachments.js';
-import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, resetDailyFreeVoiceIfNeeded, getFreeTrialSecondsRemaining, FREE_TRIAL_VOICE_SECONDS, FREE_TRIAL_RESET_DELAY_MS } from './subscriptions.js';
+import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining } from './subscriptions.js';
 import { AccessToken } from 'livekit-server-sdk';
 import { generateAiResponse } from './aiService.js';
+import { DEFAULT_HOME_CONTENT, normalizeHomeContent, publishedHomeContent } from './homeContent.js';
+import { decodeHomeCardImage } from './homeCardImages.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const attachmentsDir = path.join(root, 'data', 'attachments');
+const homeCardImagesDir = path.join(root, 'data', 'home-card-images');
 const ATTACHMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const dbFile = process.env.BYTALK_DATA_FILE
   ? path.resolve(process.env.BYTALK_DATA_FILE)
@@ -421,8 +424,11 @@ try {
 
 if (!Array.isArray(store.messages)) store.messages = [];
 if (!Array.isArray(store.calls)) store.calls = [];
+const hadHomeContent = Boolean(store.homeContent);
+store.homeContent = normalizeHomeContent(store.homeContent) || DEFAULT_HOME_CONTENT;
 
 const save = () => fs.writeFileSync(dbFile, JSON.stringify(store, null, 2));
+if (!hadHomeContent) save();
 
 const auditLogs = [
   { id: 'aud-1', timestamp: new Date(Date.now() - 3600000).toISOString(), actor: 'System', eventType: 'SYSTEM_BOOT', target: 'BYTALK Server Online' },
@@ -520,6 +526,7 @@ app.use(
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    maxAge: 600,
   })
 );
 // Serve BYTALK Admin Dashboard
@@ -593,9 +600,12 @@ app.post('/api/webhooks/revenuecat', express.raw({ type: 'application/json', lim
 });
 const defaultJsonParser = express.json({ limit: '128kb' });
 const messageJsonParser = express.json({ limit: '12mb' });
+const homeCardImageJsonParser = express.json({ limit: '7mb' });
 app.use((req, res, next) => {
   const parser = req.method === 'POST' && req.path === '/api/messages'
     ? messageJsonParser
+    : req.method === 'POST' && req.path === '/api/admin/home-card-images'
+      ? homeCardImageJsonParser
     : defaultJsonParser;
   parser(req, res, next);
 });
@@ -620,7 +630,14 @@ app.use((req, res, next) => {
 });
 
 const httpServer = createServer(app);
-const io = new Server(httpServer, { cors: { origin: '*' } });
+const io = new Server(httpServer, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    maxAge: 600,
+  },
+});
 const userSockets = new Map();
 const roomParticipants = new Map();
 const activeCalls = new Map();
@@ -843,9 +860,12 @@ app.get('/health', (req, res) => res.json({ ok: true, service: 'BYTALK API', tim
 
 // AUTHENTICATION: REGISTER
 app.post('/api/register', async (req, res) => {
-  const { name, email, password } = req.body;
+  const { name, email, password, gender = '' } = req.body;
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: 'Full name is required' });
+  }
+  if (typeof gender !== 'string' || (gender && !['male', 'female'].includes(gender.trim().toLowerCase()))) {
+    return res.status(400).json({ error: 'Profile gender must be male or female.' });
   }
   if (!email || typeof email !== 'string' || !email.trim()) {
     return res.status(400).json({ error: 'Email address is required' });
@@ -870,6 +890,7 @@ app.post('/api/register', async (req, res) => {
       name: name.trim().slice(0, 80),
       email: cleanEmail,
       passwordHash: hashPassword(password),
+      gender: gender.trim().toLowerCase(),
       country: '',
       nativeLanguage: '',
       learningLanguage: 'English',
@@ -1006,7 +1027,12 @@ app.patch('/api/profile', requireAuth, async (req, res) => {
     }
     if (typeof bio === 'string') updates.bio = bio.trim();
     if (typeof country === 'string') updates.country = country.trim();
-    if (typeof req.body?.gender === 'string') updates.gender = req.body.gender.toLowerCase().trim();
+    if (gender !== undefined) {
+      if (typeof gender !== 'string' || !['male', 'female'].includes(gender.trim().toLowerCase())) {
+        return res.status(400).json({ error: 'Profile gender must be male or female.' });
+      }
+      updates.gender = gender.trim().toLowerCase();
+    }
     if (typeof nativeLanguage === 'string') updates.nativeLanguage = nativeLanguage.trim();
     if (typeof learningLanguage === 'string') updates.learningLanguage = learningLanguage.trim();
     if (typeof level === 'string') updates.level = level.trim();
@@ -1902,9 +1928,7 @@ app.get('/api/subscription/razorpay/callback', async (req, res) => {
     <div class="icon">🎉</div>
     <h2>Payment Successful!</h2>
     <p>Your <strong>${duration}</strong> subscription is active. All premium features, voice calling, and ARYA AI are unlocked.</p>
-    <button id="returnBtn" class="btn" onclick="returnToApp()">Return to BYTALK App</button>
-    <a id="webFallbackLink" class="sub-link" style="display:none;" onclick="returnToApp()">Open in Web App &rarr;</a>
-    <div id="statusHint" class="hint">Returning to your app automatically...</div>
+    <a href="bytalk://payment-success" class="btn">Return to BYTALK App</a>
   </div>
 
   <script>
@@ -2110,7 +2134,7 @@ app.get('/api/subscription/razorpay/checkout-page', async (req, res) => {
   <div class="card">
     <div class="badge">👑 FESTIVE PRO OFFER</div>
     <h2 style="margin: 0 0 6px 0;">BYTALK PRO</h2>
-    <div style="color: #9CA3AF; font-size: 14px;">Unlock Unlimited ARYA AI & Video Calls</div>
+    <div style="color: #9CA3AF; font-size: 14px;">Unlock Unlimited AI & Video Calls</div>
     <div class="price">₹${(Number(amount) / 100).toFixed(2)}</div>
     <button id="pay-btn" class="btn">Pay Securely with Razorpay</button>
     <div class="footer">🔒 100% Secure • Powered by Razorpay</div>
@@ -2328,25 +2352,75 @@ app.get('/api/practice/partners', requireAuth, (req, res) => {
 app.get('/api/practice/random-online', requireAuth, async (req, res) => {
   try {
     const currentUserId = String(req.authenticatedUser.id);
-    const { gender } = req.query;
 
-    const onlineUserIds = getOnlineObjectIds(userSockets, currentUserId);
+    const currentUser = await User.findById(currentUserId).lean();
+    if (!canUseAudio(currentUser)) {
+      return res.json({
+        ok: false,
+        code: 'subscription_required',
+        message: 'Your free audio-call time has ended. Upgrade to keep calling learners.',
+      });
+    }
+    if (userCalls.has(currentUserId)) {
+      return res.json({ ok: false, message: 'You are already on a call.' });
+    }
+    const excludedIds = new Set(
+      String(req.query.exclude || '')
+        .split(',')
+        .filter((id) => mongoose.isValidObjectId(id))
+        .map(String)
+    );
+    const lastCalledId = mongoose.isValidObjectId(req.query.lastCalled) ? String(req.query.lastCalled) : null;
+
+    const onlineUserIds = [];
+    for (const [uId, sockets] of userSockets.entries()) {
+      if (String(uId) !== currentUserId && mongoose.isValidObjectId(uId) && sockets && sockets.size > 0) {
+        onlineUserIds.push(uId);
+      }
+    }
 
     if (onlineUserIds.length === 0) {
       return res.json({ ok: false, message: 'No other registered co-learners are currently online.' });
     }
 
     const query = { _id: { $in: onlineUserIds } };
-    if (gender && gender !== 'all') {
-      query.gender = new RegExp(`^${gender}$`, 'i');
-    }
-
     const onlineUsers = await User.find(query).lean();
     if (onlineUsers.length === 0) {
-      return res.json({ ok: false, message: 'No online co-learners match your filter.' });
+      return res.json({
+        ok: false,
+        code: 'no_available_learners',
+        message: 'No other registered co-learners are currently online.',
+      });
     }
 
-    const picked = onlineUsers[Math.floor(Math.random() * onlineUsers.length)];
+    const audioEligibleUsers = onlineUsers.filter((user) => canStartAudioMatch(currentUser, user));
+    if (audioEligibleUsers.length === 0) {
+      return res.json({
+        ok: false,
+        code: 'no_available_match',
+        message: 'Online co-learners were found, but none currently have audio-call time available.',
+      });
+    }
+
+    const blockedUsers = new Set((currentUser?.blockedUsers || []).map(String));
+    const eligibleUsers = audioEligibleUsers.filter((user) =>
+      !userCalls.has(String(user._id))
+      && !blockedUsers.has(String(user._id))
+      && !(user.blockedUsers || []).some((blockedId) => String(blockedId) === currentUserId)
+    );
+    const freshUsers = eligibleUsers.filter((user) => !excludedIds.has(String(user._id)));
+    const matchCandidates = freshUsers.length > 0
+      ? freshUsers
+      : eligibleUsers.filter((user) => String(user._id) !== lastCalledId);
+    if (matchCandidates.length === 0) {
+      return res.json({
+        ok: false,
+        code: 'no_available_match',
+        message: 'Online co-learners are currently busy, blocked, or were just called. Please try again shortly.',
+      });
+    }
+
+    const picked = matchCandidates[Math.floor(Math.random() * matchCandidates.length)];
     return res.json({
       ok: true,
       user: {
@@ -3743,6 +3817,65 @@ app.get('/api/stats', async (req, res) => {
 });
 
 // ADMIN API ENDPOINTS
+app.post('/api/admin/home-card-images', async (req, res) => {
+  let image;
+  try {
+    image = decodeHomeCardImage(req.body?.image);
+  } catch (error) {
+    return res.status(error.status || 400).json({ error: error.message });
+  }
+
+  const imageId = crypto.randomUUID();
+  const fileName = `${imageId}.${image.extension}`;
+  try {
+    await fs.promises.mkdir(homeCardImagesDir, { recursive: true });
+    await fs.promises.writeFile(path.join(homeCardImagesDir, fileName), image.buffer, { flag: 'wx' });
+  } catch (error) {
+    console.error('[POST /api/admin/home-card-images error]', error.message);
+    return res.status(500).json({ error: 'The home card image could not be stored.' });
+  }
+
+  res.status(201).json({ imageUrl: `/api/home-card-images/${fileName}` });
+});
+
+app.get('/api/home-card-images/:imageId', (req, res) => {
+  if (!/^[0-9a-f-]{36}\.(png|jpg|webp)$/.test(req.params.imageId)) {
+    return res.status(404).json({ error: 'Image not found.' });
+  }
+
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(homeCardImagesDir, req.params.imageId), { maxAge: '1d', immutable: true }, (error) => {
+    if (error && !res.headersSent) {
+      res.status(error.code === 'ENOENT' ? 404 : 500).json({ error: 'Image not found.' });
+    }
+  });
+});
+
+app.get('/api/home-content', (req, res) => {
+  res.json(publishedHomeContent(store.homeContent));
+});
+
+app.get('/api/admin/home-content', (req, res) => {
+  res.json(store.homeContent);
+});
+
+app.put('/api/admin/home-content', (req, res) => {
+  const content = normalizeHomeContent(req.body);
+  if (!content) {
+    return res.status(400).json({ error: 'Invalid home cards. Check card titles, categories, and conversation starters.' });
+  }
+  store.homeContent = content;
+  save();
+  auditLogs.unshift({
+    id: `aud-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    actor: 'Admin',
+    eventType: 'HOME_CONTENT_PUBLISHED',
+    target: `${content.sections[0].topics.length} home cards`,
+  });
+  res.json({ ok: true, homeContent: content });
+});
+
 app.get('/api/admin/users', async (req, res) => {
   try {
     const users = await User.find().sort({ createdAt: -1 }).lean();
@@ -3984,7 +4117,7 @@ app.post('/api/admin/plans', async (req, res) => {
       badgeBg: badgeBg || '#FFEDD5',
       unitText: unitText ? String(unitText).trim() : `/${durationLabel}`,
       features: Array.isArray(features) && features.length > 0 ? features : [
-        'Unlimited ARYA AI practice conversations',
+        'Unlimited AI practice conversations',
         'HD 1-on-1 Video Calling',
         'All interview & daily conversation topics',
         'Priority matching with global speakers',
@@ -4309,40 +4442,20 @@ io.on('connection', (socket) => {
       return;
     }
 
+    if (!callerDoc || !calleeDoc) {
+      acknowledge({ error: 'User not found' });
+      return;
+    }
+
     const callerCallId = canonicalCallUserId(callerDoc, userId);
-    const calleeCallId = canonicalCallUserId(calleeDoc || targetUser, to);
+    const calleeCallId = canonicalCallUserId(calleeDoc, to);
     if (!callerCallId || !calleeCallId) {
-      acknowledge({ error: 'Calling requires a valid registered account.' });
-      return;
-    }
-    if (callerCallId === calleeCallId) {
-      acknowledge({ error: 'You cannot call yourself.' });
+      acknowledge({ error: 'Could not resolve call participants' });
       return;
     }
 
-    const callerIds = Array.from(new Set([
-      callerCallId,
-      userId,
-      socket.data.altUserId,
-      callerDoc?._id ? String(callerDoc._id) : null,
-      callerDoc?.id ? String(callerDoc.id) : null,
-      callerDoc?.name,
-      callerDoc?.email,
-      socket.data.username,
-      socket.data.displayName,
-    ].filter(Boolean).map(String)));
-
-    const calleeIds = Array.from(new Set([
-      calleeCallId,
-      to,
-      calleeDoc?._id ? String(calleeDoc._id) : null,
-      calleeDoc?.id ? String(calleeDoc.id) : null,
-      calleeDoc?.name,
-      calleeDoc?.email,
-      targetUser?.id ? String(targetUser.id) : null,
-      targetUser?._id ? String(targetUser._id) : null,
-      targetUser?.name,
-    ].filter(Boolean).map(String)));
+    const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
+    const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
 
     // Check blocks
     if (callerDoc?.blockedUsers?.some((b) => calleeIds.includes(String(b))) || calleeDoc?.blockedUsers?.some((b) => callerIds.includes(String(b)))) {
@@ -4367,12 +4480,18 @@ io.on('connection', (socket) => {
       ],
     });
 
-    // Audio calls: friends have free access; otherwise check free trial / subscription
     if (type === 'audio') {
-      if (!isFriendshipAccepted && callerDoc && !canUseAudio(callerDoc)) {
+      if (!isFriendshipAccepted && !canUseAudio(callerDoc)) {
         acknowledge({
           error: 'Your 10-minute free trial has ended. Please purchase a subscription to continue speaking practice.',
           code: 'subscription_required',
+        });
+        return;
+      }
+      if (!isFriendshipAccepted && !canUseAudio(calleeDoc)) {
+        acknowledge({
+          error: 'This learner has no audio-call time available right now.',
+          code: 'recipient_subscription_required',
         });
         return;
       }
@@ -4381,6 +4500,16 @@ io.on('connection', (socket) => {
     // Video calls: allowed if friends, or test mode, or active Pro subscription
     let restrictedForRecipient = false;
     if (type === 'video') {
+      if (!isFriendshipAccepted && !canStartSubscribedCall(callerDoc, calleeDoc)) {
+        const callerHasSubscription = isPaidSubscriber(callerDoc);
+        acknowledge({
+          error: callerHasSubscription
+            ? 'This co-learner needs an active subscription before you can call them.'
+            : 'An active subscription is required to make video calls.',
+          code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
+        });
+        return;
+      }
       const canCallerVideo = isFriendshipAccepted || TEST_ENTITLEMENTS_ENABLED || (callerDoc && canUseVideo(callerDoc));
       if (!canCallerVideo) {
         acknowledge({
