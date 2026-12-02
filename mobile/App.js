@@ -817,6 +817,13 @@ const COUNTRY_OPTIONS = (() => {
   }
 })();
 
+function createNetworkError(cause) {
+  const error = new Error(`Cannot connect to backend server at ${API}. Please ensure the backend is running.`);
+  error.isNetworkError = true;
+  error.originalError = cause;
+  return error;
+}
+
 async function request(endpoint, options = {}) {
   const headers = {
     'Content-Type': 'application/json',
@@ -831,18 +838,23 @@ async function request(endpoint, options = {}) {
     body = JSON.stringify(body);
   }
 
+  const url = `${API}/api/${endpoint}`;
+  const requestOptions = { ...options, headers, body };
+  const method = String(options.method || 'GET').toUpperCase();
   let response;
   try {
-    response = await fetch(`${API}/api/${endpoint}`, {
-      ...options,
-      headers,
-      body,
-    });
+    response = await fetch(url, requestOptions);
   } catch (netErr) {
-    const error = new Error(`Cannot connect to backend server at ${API}. Please ensure the backend is running.`);
-    error.isNetworkError = true;
-    error.originalError = netErr;
-    throw error;
+    if (method !== 'GET') {
+      throw createNetworkError(netErr);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      response = await fetch(url, requestOptions);
+    } catch (retryError) {
+      throw createNetworkError(retryError);
+    }
   }
 
   const contentType = response.headers.get('content-type') || '';
