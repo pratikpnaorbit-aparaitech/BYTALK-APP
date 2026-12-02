@@ -36,9 +36,9 @@ import CallVideo from './CallVideo';
 import { configureSubscription, purchasePlan, restorePurchases } from './src/subscription';
 import { speakText, speakEnglish, stopSpeech, isSpeaking, LANGUAGE_LOCALES } from './src/utils/speechHelper';
 import ringtoneManager from './src/utils/ringtoneHelper';
-import AryaTopBar from './src/components/AryaTopBar';
-import AryaBottomNav from './src/components/AryaBottomNav';
-import AryaHomeScreen from './src/components/AryaHomeScreen';
+import TopBar from './src/components/TopBar';
+import BottomNav from './src/components/BottomNav';
+import HomeScreen from './src/components/HomeScreen';
 import ProSubscriptionScreen from './src/components/ProSubscriptionScreen';
 import ProfileScreen from './src/components/ProfileScreen';
 import LearnScreen from './src/components/LearnScreen';
@@ -230,6 +230,8 @@ export async function clearSession() {
 }
 
 // Runtime-aware API base URL resolution
+const DEFAULT_API_URL = 'https://bytalk-app.onrender.com';
+
 function getApiUrl() {
   // 1. Explicit environment variable override
   if (process.env.EXPO_PUBLIC_API_URL) {
@@ -244,7 +246,7 @@ function getApiUrl() {
     typeof window !== 'undefined' &&
     ['localhost', '127.0.0.1'].includes(window.location?.hostname)
   ) {
-    return `http://${window.location.hostname}:4000`;
+    return DEFAULT_API_URL;
   }
 
   // 2. Web browser runtime
@@ -252,7 +254,7 @@ function getApiUrl() {
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const host = window.location.hostname;
       if (host === 'localhost' || host === '127.0.0.1') {
-        return 'http://localhost:4000';
+        return DEFAULT_API_URL;
       }
       if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
         return `http://${host}:4000`;
@@ -261,7 +263,7 @@ function getApiUrl() {
         return `http://${host}:4000`;
       }
     }
-    return 'http://localhost:4000';
+    return DEFAULT_API_URL;
   }
 
   // 3. Android Emulator / Device
@@ -291,7 +293,7 @@ function getApiUrl() {
     if (metroHost && metroHost !== 'localhost' && metroHost !== '127.0.0.1') {
       return `http://${metroHost}:4000`;
     }
-    return 'http://localhost:4000';
+    return DEFAULT_API_URL;
   }
 
   return 'http://localhost:4000';
@@ -829,8 +831,9 @@ async function request(endpoint, options = {}) {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
   };
-  if (activeAuthToken) {
-    headers['Authorization'] = `Bearer ${activeAuthToken}`;
+  const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
 
   let body = options.body;
@@ -1043,7 +1046,7 @@ function App() {
   const [pendingFriendRequests, setPendingFriendRequests] = useState([]);
   const [sentFriendRequests, setSentFriendRequests] = useState([]);
   const [recentCoLearnersList, setRecentCoLearnersList] = useState([]);
-  const [aryaSettings, setAryaSettings] = useState({
+  const [aiSettings, setAiSettings] = useState({
     voice: 'FEMALE',
     speed: '1x',
     nativeLanguage: 'Other (English)',
@@ -1081,69 +1084,28 @@ function App() {
     loadSubscription().catch(() => {});
   };
 
-  const handleStartRandomMatch = async (filters = {}) => {
-    if (!hasAudioEntitlement()) {
-      setSubscriptionError('Your daily 10-minute free calling limit has been reached. Please purchase a subscription to continue speaking practice.');
+  const handleStartRandomMatch = async () => {
+    if (!isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
+      setSubscriptionError('Your free audio-call time has ended. Upgrade to keep calling learners.');
       await openSubscription();
       return;
     }
 
-    // Only PRO subscribers can choose specific gender (Female/Male) for calls
-    if (!isPaidSubscriber()) {
-      filters = { ...filters, gender: 'all' };
-    }
-
     setIsMatchingCall(true);
     try {
-      let chosenPartner = null;
-
-      // 1. First query backend for real online registered users currently connected
-      try {
-        const queryParams = `?gender=${encodeURIComponent(filters.gender || 'all')}&level=${encodeURIComponent(filters.level || 'all')}`;
-        const onlineRes = await request(`practice/random-online${queryParams}`);
-        if (onlineRes?.ok && onlineRes.user && !onlineRes.user.id?.startsWith('partner_')) {
-          chosenPartner = onlineRes.user;
-        }
-      } catch (e) {
-        console.warn('[random-online query]', e.message);
-      }
-
-      // 2. If not returned from endpoint, check active online human users from state (excluding any demo data)
-      if (!chosenPartner) {
-        let onlineHumans = (partners || []).filter((p) =>
-          String(p.id) !== String(userId) &&
-          p.online &&
-          !String(p.id).startsWith('partner_') &&
-          !p.isAi
-        );
-        if (filters.gender && filters.gender !== 'all') {
-          const targetGender = filters.gender.toLowerCase().trim();
-          onlineHumans = onlineHumans.filter((p) => (p.gender || '').toLowerCase().trim() === targetGender);
-        }
-        if (filters.level && filters.level !== 'all') {
-          const byLevel = onlineHumans.filter((p) => (p.level || '').toLowerCase().includes(filters.level.toLowerCase()));
-          if (byLevel.length > 0) onlineHumans = byLevel;
-        }
-
-        const recentHistory = recentPartnerHistoryRef.current || [];
-        const freshHumans = onlineHumans.filter((p) => !recentHistory.includes(p.id));
-        const eligibleHumans = freshHumans.length > 0 ? freshHumans : onlineHumans.filter((p) => p.id !== lastCalledPartnerIdRef.current);
-
-        if (eligibleHumans.length > 0) {
-          chosenPartner = eligibleHumans[Math.floor(Math.random() * eligibleHumans.length)];
-        }
-      }
-
-      // 3. Connect strictly to real online registered co-learners (NO bot or demo fallback)
-      if (!chosenPartner) {
+      const recentIds = recentPartnerHistoryRef.current || [];
+      const queryParams = `?exclude=${encodeURIComponent(recentIds.join(','))}&lastCalled=${encodeURIComponent(lastCalledPartnerIdRef.current || '')}`;
+      const onlineRes = await request(`practice/random-online${queryParams}`);
+      if (!onlineRes?.ok || !onlineRes.user || onlineRes.user.id?.startsWith('partner_')) {
         setIsMatchingCall(false);
         Alert.alert(
-          'No Co-learners Online',
-          'There are no other co-learners online at this moment. You can browse registered learners in the Discover tab or invite friends to practice!'
+          'No Available Learner',
+          onlineRes?.message || 'There are no co-learners online and available to call right now.'
         );
         return;
       }
 
+      const chosenPartner = onlineRes.user;
       lastCalledPartnerIdRef.current = chosenPartner.id;
       recentPartnerHistoryRef.current = [
         chosenPartner.id,
@@ -1169,6 +1131,7 @@ function App() {
   const [email, setEmail] = useState('');
   const [avatarUrl, setAvatarUrl] = useState(null);
   const [country, setCountry] = useState('');
+  const [profileGender, setProfileGender] = useState('');
   const [nativeLanguage, setNativeLanguage] = useState('');
   const [learningLanguage, setLearningLanguage] = useState('English');
   const [level, setLevel] = useState('Beginner');
@@ -1344,6 +1307,8 @@ function App() {
 
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
+  const [regProfileGender, setRegProfileGender] = useState('');
+  const [regProfileGenderDropdownOpen, setRegProfileGenderDropdownOpen] = useState(false);
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
@@ -2458,12 +2423,12 @@ function App() {
       return;
     }
     const isFriend = checkIsFriend(partner);
+    if (!isPaidSubscriber() && !(type === 'audio' && (isFriend || getFreeTrialSecondsRemaining() > 0))) {
+      setSubscriptionError('An active subscription is required to call other co-learners.');
+      await openSubscription();
+      return;
+    }
     if (!isFriend) {
-      if (type === 'audio' && !hasAudioEntitlement()) {
-        setSubscriptionError('Your daily 10 minutes free trial has ended. Please purchase a subscription to continue speaking practice.');
-        await openSubscription();
-        return;
-      }
       if (type === 'video' && !hasVideoEntitlement()) {
         setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
         await openSubscription();
@@ -2556,6 +2521,9 @@ function App() {
       if (error.code === 'video_plan_required' || error.code === 'subscription_required') {
         setSubscriptionError(error.message);
         setScreen('premium');
+      } else if (error.code === 'recipient_subscription_required') {
+        setScreen(activeBottomTab === 'pro' ? 'call-tab' : (activeBottomTab || 'call-tab'));
+        Alert.alert('Call Unavailable', error.message);
       } else {
         setScreen(activeBottomTab === 'pro' ? 'call-tab' : (activeBottomTab || 'call-tab'));
         Alert.alert(
@@ -2662,6 +2630,7 @@ function App() {
               if (cachedUser.name || cachedUser.displayName) setName(cachedUser.displayName || cachedUser.name);
               if (cachedUser.email) setEmail(cachedUser.email);
               if (cachedUser.profilePhotoUrl) setAvatarUrl(cachedUser.profilePhotoUrl);
+              if (['male', 'female'].includes(cachedUser.gender)) setProfileGender(cachedUser.gender);
             }
           } catch {}
         }
@@ -2678,6 +2647,7 @@ function App() {
           if (resolvedName) setName(resolvedName);
           if (meRes.user.email) setEmail(meRes.user.email);
           if (meRes.user.profilePhotoUrl !== undefined) setAvatarUrl(meRes.user.profilePhotoUrl);
+          setProfileGender(['male', 'female'].includes(meRes.user.gender) ? meRes.user.gender : '');
           if (meRes.user.country) setCountry(meRes.user.country);
           if (meRes.user.nativeLanguage) setNativeLanguage(meRes.user.nativeLanguage);
           if (meRes.user.learningLanguage) setLearningLanguage(meRes.user.learningLanguage);
@@ -2722,7 +2692,14 @@ function App() {
     async function connectSocket() {
       const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
       if (!active || !token) return;
-      socket = io(API, { auth: { token }, transports: ['websocket', 'polling'], autoConnect: false });
+      socket = io(API, {
+        auth: { token },
+        transports: ['websocket', 'polling'],
+        tryAllTransports: true,
+        reconnectionDelayMax: 30000,
+        randomizationFactor: 0.5,
+        autoConnect: false,
+      });
       socketRef.current = socket;
       socket.on('connect', () => {
         console.log('[BYTALK socket] connected', { api: API });
@@ -3310,6 +3287,7 @@ function App() {
         if (res.user.name) setName(res.user.name);
         if (res.user.email) setEmail(res.user.email);
         if (res.user.profilePhotoUrl) setAvatarUrl(res.user.profilePhotoUrl);
+        setProfileGender(['male', 'female'].includes(res.user.gender) ? res.user.gender : '');
         if (res.user.country) setCountry(res.user.country);
         if (res.user.nativeLanguage) setNativeLanguage(res.user.nativeLanguage);
         if (res.user.learningLanguage) setLearningLanguage(res.user.learningLanguage);
@@ -3351,6 +3329,10 @@ function App() {
       setRegError('Full name is required.');
       return;
     }
+    if (!['male', 'female'].includes(regProfileGender)) {
+      setRegError('Please select your profile gender so others can find you when matching.');
+      return;
+    }
     if (!emailTrimmed) {
       setRegError('Email address is required.');
       return;
@@ -3385,6 +3367,7 @@ function App() {
           name: nameTrimmed,
           email: emailTrimmed.toLowerCase(),
           password: regPassword,
+          gender: regProfileGender,
         }),
       });
 
@@ -3395,6 +3378,7 @@ function App() {
         if (res.user.id) setUserId(res.user.id);
         setName(nameTrimmed);
         setEmail(emailTrimmed);
+        setProfileGender(res.user.gender || regProfileGender);
         if (res.subscription) {
           setSubscription(res.subscription);
         }
@@ -3434,6 +3418,7 @@ function App() {
       setEmail('');
       setAvatarUrl(null);
       setCountry('');
+      setProfileGender('');
       setNativeLanguage('');
       setLearningLanguage('English');
       setLevel('Beginner');
@@ -3448,6 +3433,8 @@ function App() {
       setLoginError('');
       setRegName('');
       setRegEmail('');
+      setRegProfileGender('');
+      setRegProfileGenderDropdownOpen(false);
       setRegPassword('');
       setRegConfirmPassword('');
       setRegError('');
@@ -3846,7 +3833,7 @@ function App() {
     setScreen('aiPractice'); // Open AI screen immediately
 
     try {
-      const topicName = targetTopic.id || targetTopic.title || 'All Topics';
+      const topicName = targetTopic.title || targetTopic.id || 'All Topics';
       const result = await request('practice/ai/start', {
         method: 'POST',
         body: JSON.stringify({
@@ -4388,9 +4375,9 @@ function App() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={{ flex: 1 }}
         >
-          {/* Top unified ARYA Header on main screens (Images 1 & 4) */}
+          {/* Top unified header on main screens (Images 1 & 4) */}
           {!['welcome', 'login', 'register', 'onboard', 'level', 'call', 'call-complete', 'profile', 'premium', 'aiPractice', 'messages', 'chat'].includes(screen) && (
-            <AryaTopBar
+            <TopBar
               user={{ displayName: name || 'Prateek Pawar', streak: streak || 0, profilePhotoUrl: avatarUrl }}
               userStats={{ streak: streak || 0 }}
               currentScreen={screen}
@@ -4410,9 +4397,9 @@ function App() {
             />
           )}
 
-          {/* SCREEN: ARYA HOME (IMAGE 1) */}
+          {/* SCREEN: HOME (IMAGE 1) */}
           {screen === 'home' && (
-            <AryaHomeScreen
+            <HomeScreen
               user={{ displayName: name, streak }}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
@@ -4422,6 +4409,8 @@ function App() {
               onPressHistory={() => setShowHistoryModal(true)}
               isPro={aiPracticeIsPro}
               freeCreditsRemaining={aiFreeCreditsRemaining}
+              request={request}
+              apiBaseUrl={API}
             />
           )}
 
@@ -4481,6 +4470,7 @@ function App() {
                 name,
                 email: email || 'pratikumeshpawar@gmail.com',
                 profilePhotoUrl: avatarUrl,
+                gender: profileGender,
               }}
               onBack={() => {
                 setActiveBottomTab('home');
@@ -4495,6 +4485,7 @@ function App() {
                 const newAvatar = updates.profilePhotoUrl !== undefined ? updates.profilePhotoUrl : updates.avatarUrl;
                 if (newName) setName(newName);
                 if (newAvatar !== undefined) setAvatarUrl(newAvatar);
+                if (updates.gender) setProfileGender(updates.gender);
                 if (updates.country) setCountry(updates.country);
                 if (updates.nativeLanguage) setNativeLanguage(updates.nativeLanguage);
                 if (updates.learningLanguage) setLearningLanguage(updates.learningLanguage);
@@ -4507,6 +4498,7 @@ function App() {
                     payload.displayName = newName;
                   }
                   if (newAvatar !== undefined) payload.profilePhotoUrl = newAvatar;
+                  if (updates.gender) payload.gender = updates.gender;
                   if (updates.country) payload.country = updates.country;
                   if (updates.nativeLanguage) payload.nativeLanguage = updates.nativeLanguage;
                   if (updates.learningLanguage) payload.learningLanguage = updates.learningLanguage;
@@ -4521,19 +4513,24 @@ function App() {
                     const resolved = u.displayName || u.name;
                     if (resolved) setName(resolved);
                     if (u.profilePhotoUrl !== undefined) setAvatarUrl(u.profilePhotoUrl);
+                    if (u.gender) setProfileGender(u.gender);
                     if (u.country) setCountry(u.country);
                     if (u.nativeLanguage) setNativeLanguage(u.nativeLanguage);
                     if (u.learningLanguage) setLearningLanguage(u.learningLanguage);
                     if (u.level) setLevel(u.level);
                     await authStorage.setItem(SESSION_USER_KEY, JSON.stringify(u));
+                    return true;
                   }
+                  throw new Error('The server did not confirm the profile update.');
                 } catch (e) {
                   console.warn('[Profile update error]', e.message);
+                  Alert.alert('Profile Update Failed', e.message || 'Could not save your profile changes.');
+                  return false;
                 }
               }}
               onLogout={handleLogout}
-              aryaSettings={aryaSettings}
-              onUpdateAryaSettings={(newSettings) => setAryaSettings(newSettings)}
+              aiSettings={aiSettings}
+              onUpdateAiSettings={(newSettings) => setAiSettings(newSettings)}
               isPro={subscription?.plan?.id === 'pro' || subscription?.plan?.id === 'plus' || subscription?.active === true}
               subscription={subscription}
             />
@@ -4912,6 +4909,50 @@ function App() {
                       style={styles.authInput}
                     />
                   </View>
+                </View>
+
+                <View style={styles.inputGroup}>
+                  <Text style={styles.inputLabel}>Your Profile Gender</Text>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={`Your profile gender: ${regProfileGender || 'not selected'}`}
+                    accessibilityState={{ expanded: regProfileGenderDropdownOpen }}
+                    onPress={() => setRegProfileGenderDropdownOpen((open) => !open)}
+                    style={[
+                      styles.inputFieldBox,
+                      regProfileGenderDropdownOpen && styles.inputFieldBoxFocused,
+                    ]}
+                  >
+                    <Ionicons
+                      name="person-outline"
+                      size={20}
+                      color={regProfileGenderDropdownOpen ? COLORS.primary : COLORS.textSecondary}
+                    />
+                    <Text style={{ flex: 1, marginLeft: 10, color: regProfileGender ? COLORS.textPrimary : '#9CA3AF', fontSize: 15 }}>
+                      {regProfileGender ? regProfileGender.charAt(0).toUpperCase() + regProfileGender.slice(1) : 'Select your gender'}
+                    </Text>
+                    <Ionicons name={regProfileGenderDropdownOpen ? 'chevron-up' : 'chevron-down'} size={18} color={COLORS.textSecondary} />
+                  </TouchableOpacity>
+                  {regProfileGenderDropdownOpen && (
+                    <View style={{ marginTop: 6, borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, overflow: 'hidden' }}>
+                      {['male', 'female'].map((gender) => (
+                        <TouchableOpacity
+                          key={gender}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: regProfileGender === gender }}
+                          onPress={() => {
+                            setRegProfileGender(gender);
+                            setRegProfileGenderDropdownOpen(false);
+                          }}
+                          style={{ paddingHorizontal: 14, paddingVertical: 11, backgroundColor: regProfileGender === gender ? '#FFF3EF' : '#FFFFFF' }}
+                        >
+                          <Text style={{ color: COLORS.textPrimary, fontSize: 14 }}>
+                            {gender.charAt(0).toUpperCase() + gender.slice(1)}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
                 </View>
 
                 {/* Password */}
@@ -7490,7 +7531,7 @@ function App() {
             'aiPractice', 'settings', 'manage-account', 'legal-terms', 'legal-privacy',
             'dashboard',
           ].includes(screen) && !(screen === 'call' && call) && !(screen === 'call-complete' && callCompletion) && (
-            <AryaHomeScreen
+            <HomeScreen
               user={{ displayName: name, streak }}
               onSelectTopic={(topic, mode) => handleHomeTopicSelection(topic, mode)}
               onPressGetPro={() => {
@@ -7500,6 +7541,8 @@ function App() {
               onPressHistory={() => setShowHistoryModal(true)}
               isPro={aiPracticeIsPro}
               freeCreditsRemaining={aiFreeCreditsRemaining}
+              request={request}
+              apiBaseUrl={API}
             />
           )}
 
@@ -7639,9 +7682,9 @@ function App() {
             </ScrollView>
           )}
 
-          {/* BOTTOM NAVIGATION (ARYA TAB BAR) */}
+          {/* BOTTOM NAVIGATION */}
           {!['welcome', 'login', 'register', 'onboard', 'level', 'call', 'call-complete', 'aiPractice', 'manage-account', 'legal-terms', 'legal-privacy', 'chat'].includes(screen) && (
-            <AryaBottomNav
+            <BottomNav
               activeTab={activeBottomTab}
               onTabPress={handleBottomTabPress}
               unreadCount={Object.values(unreadByUser).reduce((sum, count) => sum + count, 0)}
@@ -7712,7 +7755,7 @@ function App() {
 
                 <Text style={styles.aiCreditsModalTitle}>Keep your momentum going</Text>
                 <Text style={styles.aiCreditsModalBody}>
-                  Choose a plan to continue practicing with ARYA across General and Interview topics.
+                  Choose a plan to continue AI practice across General and Interview topics.
                 </Text>
 
                 <View style={styles.aiCreditsBenefits}>
