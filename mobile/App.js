@@ -231,20 +231,20 @@ export async function clearSession() {
 
 // Runtime-aware API base URL resolution
 function getApiUrl() {
-  // 1. Explicit environment variable override
-  if (process.env.EXPO_PUBLIC_API_URL) {
-    const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
-    const isNativeLocalhost = Platform.OS !== 'web' && /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
-    if (!isNativeLocalhost) return configuredUrl;
-    console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
-  }
-
   if (
     Platform.OS === 'web' &&
     typeof window !== 'undefined' &&
     ['localhost', '127.0.0.1'].includes(window.location?.hostname)
   ) {
     return `http://${window.location.hostname}:4000`;
+  }
+
+  // 1. Explicit environment variable override
+  if (process.env.EXPO_PUBLIC_API_URL) {
+    const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
+    const isNativeLocalhost = Platform.OS !== 'web' && /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
+    if (!isNativeLocalhost) return configuredUrl;
+    console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
   }
 
   // 2. Web browser runtime
@@ -822,8 +822,9 @@ async function request(endpoint, options = {}) {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
   };
-  if (activeAuthToken) {
-    headers['Authorization'] = `Bearer ${activeAuthToken}`;
+  const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
 
   let body = options.body;
@@ -1070,8 +1071,8 @@ function App() {
   };
 
   const handleStartRandomMatch = async () => {
-    if (!isPaidSubscriber()) {
-      setSubscriptionError('An active subscription is required to call other co-learners.');
+    if (!isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
+      setSubscriptionError('Your free audio-call time has ended. Upgrade to keep calling learners.');
       await openSubscription();
       return;
     }
@@ -1085,7 +1086,7 @@ function App() {
         setIsMatchingCall(false);
         Alert.alert(
           'No Available Learner',
-          onlineRes?.message || 'There are no subscribed co-learners online and available right now.'
+          onlineRes?.message || 'There are no co-learners online and available to call right now.'
         );
         return;
       }
@@ -2407,12 +2408,12 @@ function App() {
       Alert.alert('Sign in required', 'Sign in before starting a private call.');
       return;
     }
-    if (!isPaidSubscriber()) {
+    const isFriend = checkIsFriend(partner);
+    if (!isPaidSubscriber() && !(type === 'audio' && (isFriend || getFreeTrialSecondsRemaining() > 0))) {
       setSubscriptionError('An active subscription is required to call other co-learners.');
       await openSubscription();
       return;
     }
-    const isFriend = checkIsFriend(partner);
     if (!isFriend) {
       if (type === 'video' && !hasVideoEntitlement()) {
         setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
@@ -2677,7 +2678,14 @@ function App() {
     async function connectSocket() {
       const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
       if (!active || !token) return;
-      socket = io(API, { auth: { token }, transports: ['websocket', 'polling'], autoConnect: false });
+      socket = io(API, {
+        auth: { token },
+        transports: ['websocket', 'polling'],
+        tryAllTransports: true,
+        reconnectionDelayMax: 30000,
+        randomizationFactor: 0.5,
+        autoConnect: false,
+      });
       socketRef.current = socket;
       socket.on('connect', () => {
         console.log('[BYTALK socket] connected', { api: API });

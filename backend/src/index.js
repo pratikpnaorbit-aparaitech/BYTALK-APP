@@ -19,7 +19,7 @@ import { getOnlineObjectIds } from './onlineUserIds.js';
 import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
 import { decodePdfAttachment } from './attachments.js';
-import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining } from './subscriptions.js';
+import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining } from './subscriptions.js';
 import { AccessToken } from 'livekit-server-sdk';
 import { generateAiResponse } from './aiService.js';
 import { DEFAULT_HOME_CONTENT, normalizeHomeContent, publishedHomeContent } from './homeContent.js';
@@ -522,6 +522,7 @@ app.use(
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    maxAge: 600,
   })
 );
 // Serve BYTALK Admin Dashboard
@@ -625,7 +626,14 @@ app.use((req, res, next) => {
 });
 
 const httpServer = createServer(app);
-const io = new Server(httpServer, { cors: { origin: '*' } });
+const io = new Server(httpServer, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    maxAge: 600,
+  },
+});
 const userSockets = new Map();
 const roomParticipants = new Map();
 const activeCalls = new Map();
@@ -2342,11 +2350,11 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
     const currentUserId = String(req.authenticatedUser.id);
 
     const currentUser = await User.findById(currentUserId).lean();
-    if (!isPaidSubscriber(currentUser)) {
+    if (!canUseAudio(currentUser)) {
       return res.json({
         ok: false,
         code: 'subscription_required',
-        message: 'An active subscription is required to find calling partners.',
+        message: 'Your free audio-call time has ended. Upgrade to keep calling learners.',
       });
     }
     if (userCalls.has(currentUserId)) {
@@ -2381,17 +2389,17 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
       });
     }
 
-    const subscribedUsers = onlineUsers.filter((user) => canStartSubscribedCall(currentUser, user));
-    if (subscribedUsers.length === 0) {
+    const audioEligibleUsers = onlineUsers.filter((user) => canStartAudioMatch(currentUser, user));
+    if (audioEligibleUsers.length === 0) {
       return res.json({
         ok: false,
-        code: 'recipient_subscription_required',
-        message: 'Online co-learners were found, but none have an active calling subscription.',
+        code: 'no_available_match',
+        message: 'Online co-learners were found, but none currently have audio-call time available.',
       });
     }
 
     const blockedUsers = new Set((currentUser?.blockedUsers || []).map(String));
-    const eligibleUsers = subscribedUsers.filter((user) =>
+    const eligibleUsers = audioEligibleUsers.filter((user) =>
       !userCalls.has(String(user._id))
       && !blockedUsers.has(String(user._id))
       && !(user.blockedUsers || []).some((blockedId) => String(blockedId) === currentUserId)
@@ -4458,14 +4466,10 @@ io.on('connection', (socket) => {
       return;
     }
 
-    if (!canStartSubscribedCall(callerDoc, calleeDoc)) {
-      const callerHasSubscription = isPaidSubscriber(callerDoc);
-      acknowledge({
-        error: callerHasSubscription
-          ? 'This co-learner needs an active subscription before you can call them.'
-          : 'An active subscription is required to make calls.',
-        code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
-      });
+    const callerCallId = canonicalCallUserId(callerDoc, userId);
+    const calleeCallId = canonicalCallUserId(calleeDoc, to);
+    if (!callerCallId || !calleeCallId) {
+      acknowledge({ error: 'Could not resolve call participants' });
       return;
     }
 
@@ -4495,12 +4499,18 @@ io.on('connection', (socket) => {
       ],
     });
 
-    // Audio calls: friends have free access; otherwise check free trial / subscription
     if (type === 'audio') {
-      if (!isFriendshipAccepted && callerDoc && !canUseAudio(callerDoc)) {
+      if (!isFriendshipAccepted && !canUseAudio(callerDoc)) {
         acknowledge({
           error: 'Your 10-minute free trial has ended. Please purchase a subscription to continue speaking practice.',
           code: 'subscription_required',
+        });
+        return;
+      }
+      if (!isFriendshipAccepted && !canUseAudio(calleeDoc)) {
+        acknowledge({
+          error: 'This learner has no audio-call time available right now.',
+          code: 'recipient_subscription_required',
         });
         return;
       }
@@ -4509,6 +4519,16 @@ io.on('connection', (socket) => {
     // Video calls: allowed if friends, or test mode, or active Pro subscription
     let restrictedForRecipient = false;
     if (type === 'video') {
+      if (!isFriendshipAccepted && !canStartSubscribedCall(callerDoc, calleeDoc)) {
+        const callerHasSubscription = isPaidSubscriber(callerDoc);
+        acknowledge({
+          error: callerHasSubscription
+            ? 'This co-learner needs an active subscription before you can call them.'
+            : 'An active subscription is required to make video calls.',
+          code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
+        });
+        return;
+      }
       const canCallerVideo = isFriendshipAccepted || TEST_ENTITLEMENTS_ENABLED || (callerDoc && canUseVideo(callerDoc));
       if (!canCallerVideo) {
         acknowledge({

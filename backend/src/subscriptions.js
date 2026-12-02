@@ -229,7 +229,11 @@ export function canStartSubscribedCall(caller, recipient) {
   return isPaidSubscriber(caller) && isPaidSubscriber(recipient);
 }
 
-export function getFreeTrialSecondsRemaining(user) {
+export function canStartAudioMatch(caller, recipient) {
+  return canUseAudio(caller) && canUseAudio(recipient);
+}
+
+export function getFreeTrialSecondsRemaining(user, now = new Date()) {
   if (!user) return 0;
   if (isPaidSubscriber(user)) return Infinity;
   resetDailyFreeVoiceIfNeeded(user, now);
