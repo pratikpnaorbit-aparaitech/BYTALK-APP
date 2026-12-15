@@ -59,8 +59,11 @@ export default function CallTabScreen({
   onRefreshFriends,
 }) {
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
-  const isWideLayout = viewportWidth >= 768;
+  const isWideLayout = viewportWidth >= 640;
+  const isCompactWidth = viewportWidth < 360;
   const isCompactHeight = viewportHeight < 600;
+  const radarSize = Math.max(0, Math.min(280, viewportWidth - 48));
+  const radarScale = radarSize / 280;
   const [friendsRefreshing, setFriendsRefreshing] = useState(false);
   const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
   const [bottomCardMinimized, setBottomCardMinimized] = useState(false);
@@ -907,18 +910,19 @@ export default function CallTabScreen({
           contentContainerStyle={[
             styles.progressContentScroll,
             isWideLayout && styles.wideContent,
+            isCompactWidth && styles.compactProgressContent,
           ]}
           showsVerticalScrollIndicator
           persistentScrollbar
         >
           {/* Daily 10 Min Free Practice Status Card */}
-          <View style={styles.progressStatCard}>
-            <View style={styles.progressStatHeader}>
-              <View>
-                <Text style={styles.progressCardTitle}>Daily Free Speaking Time</Text>
+          <View style={[styles.progressStatCard, isCompactWidth && styles.compactProgressStatCard]}>
+            <View style={[styles.progressStatHeader, isCompactWidth && styles.progressStatHeaderCompact]}>
+              <View style={styles.progressStatHeaderCopy}>
+                <Text style={[styles.progressCardTitle, isCompactWidth && styles.compactProgressCardTitle]}>Daily Free Speaking Time</Text>
                 <Text style={styles.progressCardSub}>After reaching the limit, free calls unlock 24 hours later.</Text>
               </View>
-              <View style={styles.progressLimitBadge}>
+              <View style={[styles.progressLimitBadge, isCompactWidth && styles.progressLimitBadgeCompact]}>
                 <Text style={styles.progressLimitText}>10 Min Daily</Text>
               </View>
             </View>
@@ -960,10 +964,10 @@ export default function CallTabScreen({
           </View>
 
           {/* Daily Streak Card */}
-          <View style={styles.progressStatCard}>
+          <View style={[styles.progressStatCard, isCompactWidth && styles.compactProgressStatCard]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               <Text style={{ fontSize: 34 }}>🔥</Text>
-              <View>
+              <View style={styles.progressStreakCopy}>
                 <Text style={styles.progressCardTitle}>{streakCount} Days Streak</Text>
                 <Text style={styles.progressCardSub}>Practice daily to build fluency and confidence</Text>
               </View>
@@ -972,7 +976,7 @@ export default function CallTabScreen({
 
           {/* Stats Grid: Calls, Speaking Mins, Co-learner Rating */}
           <View style={styles.statsTwoColRow}>
-            <View style={styles.statMiniCard}>
+            <View style={[styles.statMiniCard, isCompactWidth && styles.compactStatMiniCard]}>
               <Text style={styles.statMiniNum}>
                 {ratingsReceived > 0 && averageRating !== null ? `⭐ ${averageRating.toFixed(1)}` : '—'}
               </Text>
@@ -981,7 +985,7 @@ export default function CallTabScreen({
                 {progressStats ? `${ratingsReceived} ratings received` : 'Ratings received'}
               </Text>
             </View>
-            <View style={styles.statMiniCard}>
+            <View style={[styles.statMiniCard, isCompactWidth && styles.compactStatMiniCard]}>
               <Text style={styles.statMiniNum}>{completedCallsCount ?? '—'}</Text>
               <Text style={styles.statMiniLabel}>Calls Completed</Text>
             </View>
@@ -992,7 +996,7 @@ export default function CallTabScreen({
             </Text>
           ) : null}
 
-          <View style={styles.progressStatCard}>
+          <View style={[styles.progressStatCard, isCompactWidth && styles.compactProgressStatCard]}>
             <Text style={styles.progressCardTitle}>Co-learner Badges Earned</Text>
             {earnedBadges.length > 0 ? (
               <View style={styles.badgesRow}>
@@ -1026,11 +1030,16 @@ export default function CallTabScreen({
           </View>
 
           {/* Radar Circles with User Avatar */}
-          <View style={styles.radarCenterArea}>
+          <View style={[styles.radarCenterArea, { width: radarSize, height: radarSize }]}>
             {/* Outer Ripple Circle 3 */}
             <Animated.View
               style={[
                 styles.radarCircleOuter,
+                {
+                  width: radarSize * (270 / 280),
+                  height: radarSize * (270 / 280),
+                  borderRadius: radarSize * (135 / 280),
+                },
                 { transform: [{ scale: pulseAnim3 }] },
               ]}
             />
@@ -1038,6 +1047,11 @@ export default function CallTabScreen({
             <Animated.View
               style={[
                 styles.radarCircleMid,
+                {
+                  width: radarSize * (190 / 280),
+                  height: radarSize * (190 / 280),
+                  borderRadius: radarSize * (95 / 280),
+                },
                 { transform: [{ scale: pulseAnim2 }] },
               ]}
             />
@@ -1045,24 +1059,39 @@ export default function CallTabScreen({
             <Animated.View
               style={[
                 styles.radarCircleInner,
+                {
+                  width: radarSize * (110 / 280),
+                  height: radarSize * (110 / 280),
+                  borderRadius: radarSize * (55 / 280),
+                },
                 { transform: [{ scale: pulseAnim1 }] },
               ]}
             >
-              <Image source={{ uri: userAvatar }} style={styles.radarAvatarImg} />
+              <Image
+                source={{ uri: userAvatar }}
+                style={[
+                  styles.radarAvatarImg,
+                  {
+                    width: radarSize * (104 / 280),
+                    height: radarSize * (104 / 280),
+                    borderRadius: radarSize * (52 / 280),
+                  },
+                ]}
+              />
             </Animated.View>
 
             {/* Orbiting Magnifying Glasses */}
-            <View style={[styles.magnifierIcon, { top: 20, right: 70 }]}>
-              <Ionicons name="search" size={20} color="#1E293B" />
+            <View style={[styles.magnifierIcon, { top: 20 * radarScale, right: 70 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
             </View>
-            <View style={[styles.magnifierIcon, { bottom: 60, left: 45 }]}>
-              <Ionicons name="search" size={20} color="#1E293B" />
+            <View style={[styles.magnifierIcon, { bottom: 60 * radarScale, left: 45 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
             </View>
-            <View style={[styles.magnifierIcon, { top: 120, right: 30 }]}>
-              <Ionicons name="search" size={20} color="#1E293B" />
+            <View style={[styles.magnifierIcon, { top: 120 * radarScale, right: 30 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
             </View>
-            <View style={[styles.magnifierIcon, { bottom: 30, right: 80 }]}>
-              <Ionicons name="search" size={20} color="#1E293B" />
+            <View style={[styles.magnifierIcon, { bottom: 30 * radarScale, right: 80 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
             </View>
           </View>
 
@@ -1392,6 +1421,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   freeCallingTitle: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: 8,
     fontSize: 14,
     fontWeight: '700',
     color: '#1E293B',
@@ -1742,6 +1774,9 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     gap: 14,
   },
+  compactProgressContent: {
+    paddingHorizontal: 12,
+  },
   progressStatCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
@@ -1749,10 +1784,29 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EEF2F6',
   },
+  compactProgressStatCard: {
+    padding: 14,
+  },
   progressStatHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
+  },
+  progressStatHeaderCompact: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+  },
+  progressStatHeaderCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  compactProgressCardTitle: {
+    fontSize: 14,
+  },
+  progressStreakCopy: {
+    flex: 1,
+    minWidth: 0,
   },
   progressCardTitle: {
     fontSize: 15,
@@ -1763,6 +1817,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748B',
     marginTop: 2,
+    flexShrink: 1,
   },
   progressDataError: {
     color: '#B91C1C',
@@ -1774,6 +1829,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 8,
+    flexShrink: 0,
+  },
+  progressLimitBadgeCompact: {
+    marginTop: 8,
   },
   progressLimitText: {
     color: '#2563EB',
@@ -1805,6 +1864,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: '#EEF2F6',
+  },
+  compactStatMiniCard: {
+    padding: 12,
   },
   statMiniNum: {
     fontSize: 20,

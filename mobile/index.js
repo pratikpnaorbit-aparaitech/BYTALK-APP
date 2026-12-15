@@ -1,6 +1,6 @@
-import React from 'react';
 import { registerRootComponent } from 'expo';
-import { View, Text, TouchableOpacity, StyleSheet, SafeAreaView, StatusBar, ActivityIndicator } from 'react-native';
+import React from 'react';
+import { ActivityIndicator, SafeAreaView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 let reportGlobalError = null;
 let pendingGlobalError = null;

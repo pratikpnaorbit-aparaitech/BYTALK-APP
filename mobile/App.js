@@ -893,8 +893,14 @@ async function request(endpoint, options = {}) {
   return data;
 }
 
-const Txt = ({ children, size = 14, color = navy, bold = false, style = {} }) => (
-  <Text style={{ fontSize: size, color, fontWeight: bold ? '700' : '400', ...style }}>{children}</Text>
+const Txt = ({ children, size = 14, color = navy, bold = false, style = {}, numberOfLines, ellipsizeMode }) => (
+  <Text
+    numberOfLines={numberOfLines}
+    ellipsizeMode={ellipsizeMode}
+    style={{ fontSize: size, color, fontWeight: bold ? '700' : '400', ...style }}
+  >
+    {children}
+  </Text>
 );
 
 const Btn = ({ label, onPress, outline = false, disabled = false, loading = false, style = {} }) => (
@@ -4370,7 +4376,12 @@ function App() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
-      <View style={styles.webShell}>
+      <View
+        style={[
+          styles.webShell,
+          viewportWidth >= 640 && ['call-tab', 'discover'].includes(screen) && styles.responsiveWideShell,
+        ]}
+      >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={{ flex: 1 }}
@@ -5165,27 +5176,34 @@ function App() {
 
           {/* SCREEN 6: DISCOVER PARTNERS */}
           {screen === 'discover' && (
-            <>
-              <Header title="Find your partner" subtitle="Meet people from around the world and practice together." />
-              <View style={styles.searchBar}>
-                <Ionicons name="search" size={19} color={muted} />
-                <TextInput
-                  placeholder="Search by name, country, language..."
-                  placeholderTextColor="#9CA3AF"
-                  value={search}
-                  onChangeText={setSearch}
-                  style={{ flex: 1, padding: 12, color: navy, fontSize: 14 }}
-                />
-              </View>
-              <View style={{ paddingHorizontal: 22, paddingTop: 12 }}>
-                <Btn
-                  label={subscription?.plan?.id === 'plus' || subscription?.plan?.id === 'pro' ? 'Manage BYTALK Premium' : 'Unlock video-call practice'}
-                  outline
-                  onPress={openSubscription}
-                />
+            <View style={{ flex: 1 }}>
+              <View style={[styles.discoverTopSection, viewportWidth >= 640 && styles.discoverWideSection]}>
+                <Header title="Find your partner" subtitle="Meet people from around the world and practice together." />
+                <View style={styles.searchBar}>
+                  <Ionicons name="search" size={19} color={muted} />
+                  <TextInput
+                    placeholder="Search by name, country, language..."
+                    placeholderTextColor="#9CA3AF"
+                    value={search}
+                    onChangeText={setSearch}
+                    style={{ flex: 1, minWidth: 0, padding: 12, color: navy, fontSize: 14 }}
+                  />
+                </View>
+                <View style={{ paddingHorizontal: 22, paddingTop: 12 }}>
+                  <Btn
+                    label={subscription?.plan?.id === 'plus' || subscription?.plan?.id === 'pro' ? 'Manage BYTALK Premium' : 'Unlock video-call practice'}
+                    outline
+                    onPress={openSubscription}
+                  />
+                </View>
               </View>
               <ScrollView
-                contentContainerStyle={{ padding: 22, flexGrow: 1 }}
+                style={{ flex: 1 }}
+                contentContainerStyle={[
+                  styles.discoverScrollContent,
+                  viewportWidth < 360 && styles.discoverCompactScrollContent,
+                  viewportWidth >= 640 && styles.discoverWideSection,
+                ]}
                 refreshControl={
                   <RefreshControl
                     refreshing={discoverRefreshing}
@@ -5249,8 +5267,8 @@ function App() {
                               )}
                             </View>
                             <View style={{ flex: 1, marginLeft: 10 }}>
-                              <Txt bold size={14} color={navy}>{uName}</Txt>
-                              <Txt size={11} color={muted}>{user.country ? `${user.country} · ` : ''}{user.level || 'Beginner'}</Txt>
+                              <Txt bold size={14} color={navy} numberOfLines={1}>{uName}</Txt>
+                              <Txt size={11} color={muted} numberOfLines={1}>{user.country ? `${user.country} · ` : ''}{user.level || 'Beginner'}</Txt>
                             </View>
                           </View>
                           <View style={styles.discoverRequestBtns}>
@@ -5432,7 +5450,10 @@ function App() {
                                         <Text style={styles.convNameText} numberOfLines={1}>
                                           {partner.displayName || partner.name}
                                         </Text>
-                                        <Text style={[styles.convTimeText, hasUnread && styles.convTimeTextUnread]}>
+                                        <Text
+                                          style={[styles.convTimeText, hasUnread && styles.convTimeTextUnread]}
+                                          numberOfLines={1}
+                                        >
                                           {timeDisplay}
                                         </Text>
                                       </View>
@@ -5601,7 +5622,7 @@ function App() {
                   );
                 })()}
               </ScrollView>
-            </>
+            </View>
           )}
 
                     {/* SCREEN: UNIFIED CHATS & CALLS HUB (MATCHING USER'S REFERRAL THEME) */}
@@ -5745,7 +5766,11 @@ function App() {
 
 
           {screen === 'chat' && (
-            <View style={styles.chatWrapper}>
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'android' ? 'height' : undefined}
+              keyboardVerticalOffset={Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 0}
+              style={[styles.chatWrapper, { flex: 1 }]}
+            >
               {/* Clean White Top Header */}
               <View style={styles.chatHeader}>
                 <TouchableOpacity
@@ -5819,8 +5844,10 @@ function App() {
 
               {/* Chat Scroll Area with Soft Lavender Tint Wallpaper */}
               <ScrollView
+                style={{ flex: 1 }}
                 contentContainerStyle={{ padding: 14, flexGrow: 1, justifyContent: 'flex-end' }}
                 showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
               >
                 {/* Centered Date Pill (Today) */}
                 <View style={styles.chatDatePillRow}>
@@ -6061,7 +6088,7 @@ function App() {
                   </TouchableOpacity>
                 </View>
               )}
-            </View>
+            </KeyboardAvoidingView>
           )}
 
           {screen === 'call-complete' && callCompletion && (
@@ -7689,6 +7716,7 @@ function App() {
               onTabPress={handleBottomTabPress}
               unreadCount={Object.values(unreadByUser).reduce((sum, count) => sum + count, 0)}
               isPro={subscription?.plan?.id === 'pro' || subscription?.plan?.id === 'plus' || subscription?.active === true}
+              responsiveWide={viewportWidth >= 640 && ['call-tab', 'discover'].includes(screen)}
             />
           )}
 
@@ -7963,6 +7991,9 @@ const styles = StyleSheet.create({
           borderColor: COLORS.border,
         }
       : {}),
+  },
+  responsiveWideShell: {
+    maxWidth: 460,
   },
   topBar: {
     flexDirection: 'row',
@@ -8287,6 +8318,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: border,
+  },
+  discoverTopSection: {
+    width: '100%',
+  },
+  discoverWideSection: {
+    width: '100%',
+    maxWidth: 1080,
+    alignSelf: 'center',
+  },
+  discoverScrollContent: {
+    width: '100%',
+    maxWidth: 1080,
+    alignSelf: 'center',
+    padding: 22,
+    flexGrow: 1,
+  },
+  discoverCompactScrollContent: {
+    padding: 14,
   },
   partnerCard: {
     paddingVertical: 16,
@@ -12237,7 +12286,7 @@ const styles = StyleSheet.create({
   },
   convListCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: '#ECEEF5',
     overflow: 'hidden',
@@ -12362,6 +12411,7 @@ const styles = StyleSheet.create({
   },
   convDetailsCol: {
     flex: 1,
+    minWidth: 0,
   },
   convTopLine: {
     flexDirection: 'row',
@@ -12377,6 +12427,8 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   convTimeText: {
+    maxWidth: 72,
+    flexShrink: 0,
     fontSize: 11.5,
     color: '#94A3B8',
   },

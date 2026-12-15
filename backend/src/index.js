@@ -20,6 +20,7 @@ import { getOnlineObjectIds } from './onlineUserIds.js';
 import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
 import { decodePdfAttachment } from './attachments.js';
+import { userIdentityAliases } from './friendshipIdentity.js';
 import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining } from './subscriptions.js';
 import { AccessToken } from 'livekit-server-sdk';
 import { generateAiResponse } from './aiService.js';
@@ -3337,8 +3338,10 @@ app.post('/api/messages', requireAuth, async (req, res) => {
   const { to, text = '', attachmentType, attachmentUrl, attachmentName, attachmentSize, attachmentData } = req.body || {};
   const senderId = String(req.authenticatedUser.id);
 
-  const senderAltId = req.authenticatedUser._id ? String(req.authenticatedUser._id) : senderId;
-  const possibleSenderIds = Array.from(new Set([senderId, senderAltId, req.authenticatedUser.name].filter(Boolean)));
+  const possibleSenderIds = userIdentityAliases(req.authenticatedUser, [
+    senderId,
+    req.authenticatedUser._id ? String(req.authenticatedUser._id) : senderId,
+  ]);
 
   let recipientUser = null;
   if (mongoose.isValidObjectId(to)) {
@@ -3353,12 +3356,7 @@ app.post('/api/messages', requireAuth, async (req, res) => {
     recipientUser = store.users.find((u) => String(u.id) === String(to) || String(u._id) === String(to) || u.name === to);
   }
 
-  const possibleRecipientIds = Array.from(new Set([
-    String(to),
-    recipientUser ? String(recipientUser._id || recipientUser.id) : null,
-    recipientUser?.id ? String(recipientUser.id) : null,
-    recipientUser?.name,
-  ].filter(Boolean)));
+  const possibleRecipientIds = userIdentityAliases(recipientUser, [String(to)]);
 
   // Check if sender is a paid subscriber OR accepted friends with recipient
   const areFriends = await Friendship.exists({
@@ -3472,8 +3470,8 @@ app.get('/api/attachments/:attachmentId', requireAuth, async (req, res) => {
 
   const attachmentUrl = `/api/attachments/${attachmentId}`;
   const message = await Message.findOne({ attachmentUrl }).select('from to attachmentName').lean();
-  const currentUserId = String(req.authenticatedUser.id);
-  if (!message || (String(message.from) !== currentUserId && String(message.to) !== currentUserId)) {
+  const currentUserIds = new Set(userIdentityAliases(req.authenticatedUser, [String(req.authenticatedUser.id)]));
+  if (!message || (!currentUserIds.has(String(message.from)) && !currentUserIds.has(String(message.to)))) {
     return res.status(404).json({ error: 'Attachment not found.' });
   }
 

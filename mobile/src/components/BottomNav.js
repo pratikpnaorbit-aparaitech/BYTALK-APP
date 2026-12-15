@@ -7,6 +7,7 @@ export default function BottomNav({
   onTabPress,
   unreadCount = 0,
   isPro = false,
+  responsiveWide = false,
 }) {
   const tabs = [
     { id: 'home', label: 'Home', icon: 'home-outline', iconActive: 'home' },
@@ -17,7 +18,7 @@ export default function BottomNav({
   ];
 
   return (
-    <View style={styles.navContainer}>
+    <View style={[styles.navContainer, responsiveWide && styles.wideNavContainer]}>
       {tabs.map((tab) => {
         const isActive = activeTab === tab.id
           || (tab.id === 'home' && ['home'].includes(activeTab))
@@ -103,6 +104,11 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.04,
     shadowRadius: 8,
     elevation: 8,
+  },
+  wideNavContainer: {
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
   },
   tabItem: {
     flex: 1,
