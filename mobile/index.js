@@ -1,6 +1,7 @@
 import { registerRootComponent } from 'expo';
 import React from 'react';
 import { ActivityIndicator, SafeAreaView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 let reportGlobalError = null;
 let pendingGlobalError = null;
@@ -40,7 +41,11 @@ class AppEntry extends React.Component {
       );
     }
     const App = this.state.App;
-    return <App {...this.props} />;
+    return (
+      <SafeAreaProvider>
+        <App {...this.props} />
+      </SafeAreaProvider>
+    );
   }
 }
 

@@ -125,7 +125,6 @@ export default function CallTabScreen({
   }, [isMatching]);
 
   const handleStartTalk = () => {
-    if (!isSubscribed && freeTrialSecondsRemaining <= 0) return;
     if (onStartRandomMatch) {
       onStartRandomMatch();
     }

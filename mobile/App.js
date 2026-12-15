@@ -233,10 +233,23 @@ export async function clearSession() {
 const DEFAULT_API_URL = 'https://bytalk-app.onrender.com';
 
 function getApiUrl() {
-  // 1. Explicit environment variable override
-  if (process.env.EXPO_PUBLIC_API_URL) {
+  // Web builds use the web-specific API URL so a native localhost setting
+  // cannot split browser matching and Socket.IO onto a different backend.
+  if (Platform.OS === 'web') {
+    const webUrl = process.env.VITE_API_URL || process.env.EXPO_PUBLIC_API_URL;
+    if (webUrl) {
+      const configuredUrl = webUrl.replace(/\/+$/, '');
+      const isConfiguredLocalhost = /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
+      const isBrowserLocalhost = typeof window !== 'undefined'
+        && ['localhost', '127.0.0.1'].includes(window.location?.hostname);
+      if (!isConfiguredLocalhost || isBrowserLocalhost) return configuredUrl;
+    }
+  }
+
+  // Native builds use the Expo URL, resolving localhost to the device host.
+  if (Platform.OS !== 'web' && process.env.EXPO_PUBLIC_API_URL) {
     const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
-    const isNativeLocalhost = Platform.OS !== 'web' && /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
+    const isNativeLocalhost = /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
     if (!isNativeLocalhost) return configuredUrl;
     console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
   }
@@ -1102,6 +1115,12 @@ function App() {
       const recentIds = recentPartnerHistoryRef.current || [];
       const queryParams = `?exclude=${encodeURIComponent(recentIds.join(','))}&lastCalled=${encodeURIComponent(lastCalledPartnerIdRef.current || '')}`;
       const onlineRes = await request(`practice/random-online${queryParams}`);
+      if (onlineRes?.code === 'subscription_required') {
+        setIsMatchingCall(false);
+        setSubscriptionError(onlineRes.message || 'Your daily free calling time has ended.');
+        await openSubscription();
+        return;
+      }
       if (!onlineRes?.ok || !onlineRes.user || onlineRes.user.id?.startsWith('partner_')) {
         setIsMatchingCall(false);
         Alert.alert(
@@ -1112,6 +1131,9 @@ function App() {
       }
 
       const chosenPartner = onlineRes.user;
+      if (!onlineRes.matchToken) {
+        throw new Error('The server did not authorize this random match. Please try again.');
+      }
       lastCalledPartnerIdRef.current = chosenPartner.id;
       recentPartnerHistoryRef.current = [
         chosenPartner.id,
@@ -1120,7 +1142,7 @@ function App() {
 
       setTimeout(() => {
         setIsMatchingCall(false);
-        startCall(chosenPartner, 'audio');
+        startCall(chosenPartner, 'audio', { randomMatchToken: onlineRes.matchToken });
       }, 500);
     } catch (err) {
       console.warn('[BYTALK matching error]', err);
@@ -1230,7 +1252,7 @@ function App() {
   const [activeCallActivity, setActiveCallActivity] = useState(null);
   const [callActivityPromptIdx, setCallActivityPromptIdx] = useState(0);
   const [usedFreeSeconds, setUsedFreeSeconds] = useState(0);
-  const initialUsedFreeSecondsRef = useRef(0);
+  const [callFreeSecondsRemaining, setCallFreeSecondsRemaining] = useState(null);
   const lastCalledPartnerIdRef = useRef(null);
   const recentPartnerHistoryRef = useRef([]);
   const FREE_TRIAL_TOTAL_SECONDS = 600; // 10 minutes free daily speaking practice
@@ -1369,12 +1391,10 @@ function App() {
       if (current) {
         setSubscription(current);
         if (current.freeTrial?.remainingSeconds !== undefined && current.freeTrial?.remainingSeconds !== null) {
-          const backendUsed = Math.max(0, FREE_TRIAL_TOTAL_SECONDS - Number(current.freeTrial.remainingSeconds));
-          setUsedFreeSeconds((prev) => {
-            const next = Math.max(prev, backendUsed);
-            saveUsedFreeSeconds(next);
-            return next;
-          });
+          const remaining = Math.min(FREE_TRIAL_TOTAL_SECONDS, Math.max(0, Number(current.freeTrial.remainingSeconds) || 0));
+          setUsedFreeSeconds(FREE_TRIAL_TOTAL_SECONDS - remaining);
+        } else if (current.isPaidSubscriber || current.plan?.id !== 'free') {
+          setUsedFreeSeconds(0);
         }
       }
     } catch (error) {
@@ -1426,38 +1446,6 @@ function App() {
     const secs = s % 60;
     return `${String(mins).padStart(2, '0')} : ${String(secs).padStart(2, '0')}`;
   }
-
-  function hasAudioEntitlement() {
-    if (isPaidSubscriber()) return true;
-    return getFreeTrialSecondsRemaining() > 0;
-  }
-
-  const getTodayKey = () => new Date().toISOString().slice(0, 10);
-
-  const loadFreeTrialUsage = async (uid) => {
-    try {
-      const today = getTodayKey();
-      const storedDay = await authStorage.getItem(`bytalk_free_day_${uid || 'guest'}`);
-      if (storedDay !== today) {
-        // New day! Reset to 0 used seconds (fresh 10 minutes free every day)
-        setUsedFreeSeconds(0);
-        await authStorage.setItem(`bytalk_free_day_${uid || 'guest'}`, today);
-        await authStorage.setItem(`bytalk_used_free_seconds_${uid || 'guest'}`, '0');
-        return;
-      }
-      const stored = await authStorage.getItem(`bytalk_used_free_seconds_${uid || 'guest'}`);
-      if (stored !== null && !isNaN(Number(stored))) {
-        setUsedFreeSeconds(Number(stored));
-      }
-    } catch {}
-  };
-
-  const saveUsedFreeSeconds = (seconds) => {
-    setUsedFreeSeconds(seconds);
-    const uid = userId || 'guest';
-    authStorage.setItem(`bytalk_free_day_${uid}`, getTodayKey()).catch(() => {});
-    authStorage.setItem(`bytalk_used_free_seconds_${uid}`, String(seconds)).catch(() => {});
-  };
 
   const checkIsFriend = (targetUser) => {
     if (!targetUser) return false;
@@ -1809,12 +1797,12 @@ function App() {
   };
 
   const handleStartDirectCall = (friend) => {
-    if (!isPaidSubscriber() && !hasAudioEntitlement()) {
+    if (!isPaidSubscriber()) {
       Alert.alert(
-        '👑 BYTALK PRO Required',
-        'Direct 1-on-1 calls with your practice friends require a BYTALK PRO subscription. Upgrade now to enjoy unlimited direct calls!',
+        'Subscription Required',
+        'An active subscription is required to call a specific co-learner.',
         [
-          { text: 'Upgrade to PRO', onPress: () => openSubscription() },
+          { text: 'View Plans', onPress: () => openSubscription() },
           { text: 'Cancel', style: 'cancel' },
         ]
       );
@@ -2419,7 +2407,7 @@ function App() {
     });
   }
 
-  async function startCall(partner, type) {
+  async function startCall(partner, type, options = {}) {
     console.log('[BYTALK call] button pressed', { partnerId: partner?.id, type });
     setFriendRequestSentInCall(false);
     setPendingCallFriendRemoval(null);
@@ -2428,12 +2416,17 @@ function App() {
       Alert.alert('Sign in required', 'Sign in before starting a private call.');
       return;
     }
-    const isFriend = checkIsFriend(partner);
-    if (!isPaidSubscriber() && !(type === 'audio' && (isFriend || getFreeTrialSecondsRemaining() > 0))) {
-      setSubscriptionError('An active subscription is required to call other co-learners.');
+    const isRandomMatch = Boolean(options.randomMatchToken);
+    if (!isRandomMatch && !isPaidSubscriber()) {
+      setSubscriptionError('An active subscription is required to call a specific co-learner.');
       await openSubscription();
       return;
     }
+    if (isRandomMatch && type !== 'audio') {
+      Alert.alert('Call Unavailable', 'Random matching is currently available for audio calls only.');
+      return;
+    }
+    const isFriend = checkIsFriend(partner);
     if (!isFriend) {
       if (type === 'video' && !hasVideoEntitlement()) {
         setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
@@ -2483,8 +2476,12 @@ function App() {
       startAudioRoute(type, speaker);
       setSpeakerEnabled(speaker);
       createCallPeer(null, stream, iceServersRef.current);
-      console.log('[BYTALK call] sending call:invite', { to: partner.id, type });
-      const result = await emitWithAck('call:invite', { to: partner.id, type });
+      console.log('[BYTALK call] sending call:invite', { to: partner.id, type, randomMatch: isRandomMatch });
+      const result = await emitWithAck('call:invite', {
+        to: partner.id,
+        type,
+        ...(isRandomMatch ? { randomMatchToken: options.randomMatchToken } : {}),
+      });
       console.log('[BYTALK call] invite acknowledged', { callId: result.callId });
       if (!peerRef.current || callRef.current?.peer.id !== partner.id || callRef.current?.status === 'Ended') {
         socketRef.current?.emit('call:end', { callId: result.callId });
@@ -2526,7 +2523,10 @@ function App() {
       updateCall(null);
       if (error.code === 'video_plan_required' || error.code === 'subscription_required') {
         setSubscriptionError(error.message);
-        setScreen('premium');
+        await openSubscription();
+      } else if (error.code === 'random_match_expired') {
+        setScreen(activeBottomTab === 'pro' ? 'call-tab' : (activeBottomTab || 'call-tab'));
+        Alert.alert('Match Expired', error.message || 'Find another co-learner and try again.');
       } else if (error.code === 'recipient_subscription_required') {
         setScreen(activeBottomTab === 'pro' ? 'call-tab' : (activeBottomTab || 'call-tab'));
         Alert.alert('Call Unavailable', error.message);
@@ -2827,6 +2827,7 @@ function App() {
           direction: 'incoming',
           status: 'Ringing',
           restricted: Boolean(incoming.restricted),
+          randomMatch: Boolean(incoming.randomMatch),
         });
         setCallNotice(incoming.restrictionReason || '');
         setScreen('call');
@@ -2865,13 +2866,18 @@ function App() {
           setCallNotice((prev) => (prev.includes('mic') ? '' : prev));
         }, 2500);
       });
-      socket.on('call:state', ({ callId, status, connectedAt }) => {
+      socket.on('call:state', ({ callId, status, connectedAt, freeCallEndsAt }) => {
         if (status === 'connected') {
           ringtoneManager.stopRinging();
         }
         if (callRef.current?.id !== callId) return;
         const title = status === 'connected' ? 'Connected' : 'Reconnecting';
-        updateCall((previous) => previous ? { ...previous, status: title, connectedAt: connectedAt || previous.connectedAt || new Date().toISOString() } : previous);
+        updateCall((previous) => previous ? {
+          ...previous,
+          status: title,
+          connectedAt: connectedAt || previous.connectedAt || new Date().toISOString(),
+          freeCallEndsAt: freeCallEndsAt || previous.freeCallEndsAt || null,
+        } : previous);
       });
       socket.on('call:missed', ({ callId, endedAt, durationSeconds }) => {
         ringtoneManager.stopRinging();
@@ -2885,12 +2891,27 @@ function App() {
         console.log('[BYTALK call] call ended', { callId, status, reason });
         ringtoneManager.stopRinging();
         if (callRef.current?.id && callRef.current.id !== callId) return;
-        const message = reason === 'disconnected'
-          ? 'The other user disconnected.'
-          : reason === 'connection-timeout'
-            ? 'The media connection could not be established.'
-            : '';
+        const messages = {
+          disconnected: 'The other user disconnected.',
+          'connection-timeout': 'The media connection could not be established.',
+          free_trial_expired: 'Your daily free calling time is used up.',
+          subscription_required: 'An active subscription is required to call a specific co-learner.',
+          usage_tracking_failed: 'The call ended because free-call usage could not be verified. Please try again.',
+        };
+        const message = messages[reason] || '';
         finishCallLocally(status === 'missed' ? 'Missed' : status === 'rejected' ? 'Rejected' : 'Ended', message, { endedAt, durationSeconds });
+        if (reason === 'free_trial_expired' || reason === 'subscription_required') {
+          Alert.alert(
+            reason === 'free_trial_expired' ? 'Daily Free Calling Limit Reached' : 'Subscription Required',
+            reason === 'free_trial_expired'
+              ? 'Your free random-call allowance is used up for today. It will reset at midnight UTC.'
+              : 'An active subscription is required to call a specific co-learner.',
+            [
+              { text: 'Not now', style: 'cancel' },
+              { text: 'View Plans', onPress: () => openSubscription() },
+            ]
+          );
+        }
       });
       socket.on('subscription:updated', (payload) => {
         console.log('[BYTALK socket] subscription:updated received', payload);
@@ -3234,32 +3255,43 @@ function App() {
       return undefined;
     }
     const callStart = call.connectedAt ? Date.parse(call.connectedAt) : Date.now();
-    initialUsedFreeSecondsRef.current = usedFreeSeconds;
     const updateDuration = () => {
       const dur = Math.max(0, Math.floor((Date.now() - callStart) / 1000));
       setCallDuration(dur);
-      if (!isPaidSubscriber()) {
-        const totalUsed = (initialUsedFreeSecondsRef.current || 0) + dur;
-        if (totalUsed >= FREE_TRIAL_TOTAL_SECONDS) {
-          saveUsedFreeSeconds(FREE_TRIAL_TOTAL_SECONDS);
-          endCall();
-          Alert.alert(
-            '10 Minutes Daily Free Trial Ended',
-            'Your daily 10 minutes free trial has ended. Please purchase a subscription to continue speaking practice.',
-            [
-              { text: 'Buy Subscription', onPress: () => openSubscription() },
-              { text: 'Cancel', style: 'cancel' },
-            ]
-          );
-        } else {
-          saveUsedFreeSeconds(totalUsed);
-        }
-      }
     };
     updateDuration();
     const timer = setInterval(updateDuration, 1000);
     return () => clearInterval(timer);
   }, [call?.status, call?.connectedAt]);
+
+  useEffect(() => {
+    if (call?.status !== 'Connected' || !call?.freeCallEndsAt) {
+      setCallFreeSecondsRemaining(null);
+      return undefined;
+    }
+    const deadline = Date.parse(call.freeCallEndsAt);
+    if (!Number.isFinite(deadline)) {
+      setCallFreeSecondsRemaining(null);
+      return undefined;
+    }
+    const updateRemaining = () => {
+      setCallFreeSecondsRemaining(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    };
+    updateRemaining();
+    const timer = setInterval(updateRemaining, 1000);
+    return () => clearInterval(timer);
+  }, [call?.status, call?.freeCallEndsAt]);
+
+  useEffect(() => {
+    const resetAt = Date.parse(subscription?.freeTrial?.resetAt || '');
+    if (!activeAuthToken || !Number.isFinite(resetAt)) return undefined;
+    const timer = setTimeout(() => {
+      loadSubscription().catch((error) => {
+        console.warn('[BYTALK subscription] daily allowance refresh failed', error.message);
+      });
+    }, Math.max(0, resetAt - Date.now() + 250));
+    return () => clearTimeout(timer);
+  }, [activeAuthToken, subscription?.freeTrial?.resetAt]);
 
   // LOGIN HANDLER
   const handleLogin = async () => {
@@ -6449,6 +6481,11 @@ function App() {
                             {formatCallTime(callDuration)}
                           </Text>
                         </View>
+                        {callFreeSecondsRemaining !== null && (
+                          <Text style={styles.videoTopTimerText}>
+                            Free time left {formatCallTime(callFreeSecondsRemaining)}
+                          </Text>
+                        )}
                       </View>
 
                       {renderInCallFriendAction(call.peer, true)}
@@ -6648,6 +6685,11 @@ function App() {
                   <Text style={styles.refTimerText}>
                     {call.status === 'Connected' ? formatCallTimeSpaced(callDuration) : '00 : 00'}
                   </Text>
+                  {callFreeSecondsRemaining !== null && (
+                    <Text style={[styles.refTimerText, { fontSize: 13, marginTop: 2, color: '#166534' }]}>
+                      Free time left {formatCallTime(callFreeSecondsRemaining)}
+                    </Text>
+                  )}
 
                   {/* Action Buttons Row: Mute, Green Speaker, Red End Call */}
                   <View style={styles.refActionBtnRow}>
@@ -6750,7 +6792,9 @@ function App() {
                 <Text style={styles.callRemainingTimeText}>
                   {isPaidSubscriber()
                     ? 'Unlimited PRO minutes for today’s call'
-                    : `${String(Math.max(0, Math.floor((FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds) / 60))).padStart(2, '0')}:${String(Math.max(0, (FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds) % 60)).padStart(2, '0')} minutes remaining for today’s call`}
+                    : callFreeSecondsRemaining !== null
+                      ? `${formatCallTime(callFreeSecondsRemaining)} free calling time left in this call`
+                      : `${formatCallTime(Math.max(0, FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds))} free calling time remaining today`}
                 </Text>
                 <View style={styles.callProgressBarTrack}>
                   <View
@@ -6759,7 +6803,7 @@ function App() {
                       {
                         width: isPaidSubscriber()
                           ? '100%'
-                          : `${Math.round(Math.max(0, 1 - (usedFreeSeconds / FREE_TRIAL_TOTAL_SECONDS)) * 100)}%`,
+                          : `${Math.round(Math.max(0, (callFreeSecondsRemaining ?? (FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds)) / FREE_TRIAL_TOTAL_SECONDS) * 100)}%`,
                       },
                     ]}
                   />

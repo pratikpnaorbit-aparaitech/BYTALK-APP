@@ -21,7 +21,8 @@ import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
 import { decodePdfAttachment } from './attachments.js';
 import { userIdentityAliases } from './friendshipIdentity.js';
-import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, getFreeTrialSecondsRemaining } from './subscriptions.js';
+import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, resetDailyFreeVoiceIfNeeded, getFreeTrialSecondsRemaining, getConnectedSecondsOnUtcDay, nextUtcDayStart, dayKey, FREE_TRIAL_VOICE_SECONDS } from './subscriptions.js';
+import { RandomMatchTickets } from './callMatching.js';
 import { AccessToken } from 'livekit-server-sdk';
 import { generateAiResponse } from './aiService.js';
 import { DEFAULT_HOME_CONTENT, normalizeHomeContent, publishedHomeContent } from './homeContent.js';
@@ -644,6 +645,8 @@ const roomParticipants = new Map();
 const activeCalls = new Map();
 const userCalls = new Map();
 const callTimers = new Map();
+const callUsageSetupPromises = new Map();
+const randomMatchTickets = new RandomMatchTickets();
 
 function emitToUser(userId, event, payload) {
   io.to(`user:${String(userId)}`).emit(event, payload);
@@ -657,6 +660,17 @@ function emitToUserRooms(userIds, event, payload) {
     target = target.to(`user:${id}`);
   }
   target.emit(event, payload);
+}
+
+function connectedSocketIdsForUsers(userIds) {
+  const socketIds = new Set();
+  for (const userId of Array.isArray(userIds) ? userIds : [userIds]) {
+    if (!userId) continue;
+    const id = String(userId);
+    for (const socketId of userSockets.get(id) || []) socketIds.add(socketId);
+    for (const socketId of userSockets.get(id.toLowerCase()) || []) socketIds.add(socketId);
+  }
+  return [...socketIds];
 }
 
 async function requireAuth(req, res, next) {
@@ -780,24 +794,94 @@ async function initializeUserProgressStats(userId, existingUser = null) {
   return user;
 }
 
-async function recordConnectedCallForUser(userId, durationSeconds, completedAt) {
+async function persistFreeVoiceUsageForUser(userId, snapshot, throughAt) {
+  const endMs = new Date(throughAt).getTime();
+  let cursorMs = new Date(snapshot.accountedAt).getTime();
+  if (!Number.isFinite(endMs) || !Number.isFinite(cursorMs)) {
+    throw new Error(`Invalid free-call usage timestamps for participant ${userId}`);
+  }
+  if (endMs <= cursorMs) return;
+
+  let user = await User.findById(userId);
+  if (!user) throw new Error(`Call participant ${userId} was not found`);
+
+  while (cursorMs < endMs) {
+    const cursorDate = new Date(cursorMs);
+    const currentDay = dayKey(cursorDate);
+    const nextDayMs = nextUtcDayStart(cursorDate).getTime();
+    const segmentEndMs = Math.min(endMs, nextDayMs);
+    const elapsedSeconds = getConnectedSecondsOnUtcDay(
+      new Date(cursorMs),
+      new Date(segmentEndMs),
+      currentDay
+    );
+
+    if (snapshot.day !== currentDay) {
+      snapshot.day = currentDay;
+      snapshot.usedSeconds = user.freeVoiceDay === currentDay ? Number(user.voiceSecondsUsed || 0) : 0;
+    }
+
+    if (user.freeVoiceDay !== currentDay) {
+      user.freeVoiceDay = currentDay;
+      user.voiceSecondsUsed = 0;
+      user.freeVoiceLimitReachedAt = null;
+    }
+
+    if (elapsedSeconds > 0) {
+      const baseUsedSeconds = Math.max(Number(user.voiceSecondsUsed || 0), Number(snapshot.usedSeconds || 0));
+      const usedSeconds = Math.min(FREE_TRIAL_VOICE_SECONDS, baseUsedSeconds + elapsedSeconds);
+      user.voiceSecondsUsed = usedSeconds;
+      if (usedSeconds >= FREE_TRIAL_VOICE_SECONDS && !user.freeVoiceLimitReachedAt) {
+        user.freeVoiceLimitReachedAt = new Date(cursorMs + Math.max(0, FREE_TRIAL_VOICE_SECONDS - baseUsedSeconds) * 1000);
+      }
+      await user.save();
+      snapshot.usedSeconds = usedSeconds;
+      if (usedSeconds >= FREE_TRIAL_VOICE_SECONDS) {
+        snapshot.accountedAt = new Date(cursorMs + Math.max(0, FREE_TRIAL_VOICE_SECONDS - baseUsedSeconds) * 1000).toISOString();
+        return;
+      }
+      cursorMs += elapsedSeconds * 1000;
+      snapshot.accountedAt = new Date(cursorMs).toISOString();
+    }
+
+    if (cursorMs >= nextDayMs || segmentEndMs === nextDayMs) {
+      cursorMs = nextDayMs;
+      snapshot.day = dayKey(new Date(nextDayMs));
+      snapshot.usedSeconds = 0;
+      snapshot.accountedAt = new Date(nextDayMs).toISOString();
+      if (user.freeVoiceDay !== snapshot.day) {
+        user.freeVoiceDay = snapshot.day;
+        user.voiceSecondsUsed = 0;
+        user.freeVoiceLimitReachedAt = null;
+        await user.save();
+      }
+    } else if (elapsedSeconds === 0) {
+      break;
+    }
+  }
+}
+
+async function accountFreeCallUsage(call, throughAt = new Date()) {
+  const snapshots = call.freeVoiceUsageSnapshots || {};
+  for (const [userId, snapshot] of Object.entries(snapshots)) {
+    await persistFreeVoiceUsageForUser(userId, snapshot, throughAt);
+  }
+  saveCall(call);
+}
+
+async function recordConnectedCallForUser(userId, durationSeconds, completedAt, freeVoiceSnapshot) {
+  if (freeVoiceSnapshot) {
+    await persistFreeVoiceUsageForUser(userId, freeVoiceSnapshot, completedAt);
+  }
   let user = await User.findById(userId);
   if (!user) throw new Error(`Call participant ${userId} was not found`);
   user = await initializeUserProgressStats(userId, user);
-  resetDailyFreeVoiceIfNeeded(user, new Date(completedAt));
+  if (!freeVoiceSnapshot) resetDailyFreeVoiceIfNeeded(user, new Date(completedAt));
   resetUsageIfNeeded(user);
 
   const duration = Math.max(0, Number(durationSeconds) || 0);
   user.completedCallCount = (user.completedCallCount || 0) + 1;
-  user.voiceSecondsUsed = (user.voiceSecondsUsed || 0) + duration;
   user.voiceMinutesUsed = (user.voiceMinutesUsed || 0) + Math.ceil(duration / 60);
-  if (
-    !isPaidSubscriber(user)
-    && user.voiceSecondsUsed >= FREE_TRIAL_VOICE_SECONDS
-    && !user.freeVoiceLimitReachedAt
-  ) {
-    user.freeVoiceLimitReachedAt = new Date(completedAt);
-  }
   await user.save();
 }
 
@@ -821,16 +905,21 @@ function finishCall(call, status, endedBy) {
   }
   saveCall(call);
   activeCalls.delete(call.id);
-  for (const [k, v] of userCalls.entries()) {
-    if (v === call.id) {
-      userCalls.delete(k);
+  const releaseCallLocks = () => {
+    for (const [key, value] of userCalls.entries()) {
+      if (value === call.id) userCalls.delete(key);
     }
-  }
-  userCalls.delete(call.callerId);
-  userCalls.delete(call.calleeId);
+    userCalls.delete(call.callerId);
+    userCalls.delete(call.calleeId);
+  };
   const statsUpdate = call.connectedAt && !call.progressStatsRecorded
     ? Promise.all([...new Set([call.callerId, call.calleeId])].map((userId) => (
-      recordConnectedCallForUser(userId, call.durationSeconds, call.endedAt)
+      recordConnectedCallForUser(
+        userId,
+        call.durationSeconds,
+        call.endedAt,
+        call.freeVoiceUsageSnapshots?.[String(userId)]
+      )
     ))).catch((error) => {
       console.error(`Call progress update failed for ${call.id}: ${error.message}`);
     })
@@ -840,7 +929,15 @@ function finishCall(call, status, endedBy) {
     console.error(`Call history persistence failed for ${call.id}: ${error.message}`);
     throw error;
   });
-  return Promise.all([statsUpdate, callHistoryUpdate]).then(() => undefined);
+  return Promise.all([statsUpdate, callHistoryUpdate]).then(
+    () => {
+      releaseCallLocks();
+    },
+    (error) => {
+      releaseCallLocks();
+      throw error;
+    }
+  );
 }
 
 function armCallTimeout(call, status, durationMs, onTimeout) {
@@ -852,6 +949,85 @@ function armCallTimeout(call, status, durationMs, onTimeout) {
   }, durationMs);
   timer.unref?.();
   callTimers.set(call.id, timer);
+}
+
+async function endFreeTrialCall(call, reason = 'free_trial_expired') {
+  if (activeCalls.get(call.id) !== call || call.status !== 'connected') return;
+  try {
+    await finishCall(call, 'ended', 'system');
+  } catch (error) {
+    console.error(`Free-call termination persistence failed for ${call.id}: ${error.message}`);
+  }
+  const ended = {
+    callId: call.id,
+    status: 'ended',
+    reason,
+    endedAt: call.endedAt,
+    connectedAt: call.connectedAt,
+    durationSeconds: call.durationSeconds,
+    type: call.type,
+  };
+  emitToUserRooms(call.callerIds || [call.callerId], 'call:ended', ended);
+  emitToUserRooms(call.calleeIds || [call.calleeId], 'call:ended', ended);
+}
+
+async function armFreeCallLimit(call) {
+  const snapshots = Object.values(call.freeVoiceUsageSnapshots || {});
+  if (snapshots.length === 0 || call.status !== 'connected') return null;
+
+  await accountFreeCallUsage(call);
+  if (activeCalls.get(call.id) !== call || call.status !== 'connected') return null;
+
+  const now = new Date();
+  const remainingSeconds = Math.min(...snapshots.map((snapshot) =>
+    FREE_TRIAL_VOICE_SECONDS - Number(snapshot.usedSeconds || 0)
+  ));
+  if (remainingSeconds <= 0) {
+    await endFreeTrialCall(call);
+    return null;
+  }
+
+  const quotaDeadline = Math.min(...snapshots.map((snapshot) =>
+    Date.parse(snapshot.accountedAt) + (FREE_TRIAL_VOICE_SECONDS - Number(snapshot.usedSeconds || 0)) * 1000
+  ));
+  const deadlineMs = Math.min(quotaDeadline, nextUtcDayStart(now).getTime());
+  const previousDeadline = call.freeCallEndsAt;
+  call.freeCallEndsAt = new Date(deadlineMs).toISOString();
+  saveCall(call);
+
+  if (previousDeadline && previousDeadline !== call.freeCallEndsAt) {
+    const state = {
+      callId: call.id,
+      status: 'connected',
+      connectedAt: call.connectedAt,
+      freeCallEndsAt: call.freeCallEndsAt,
+    };
+    emitToUserRooms(call.callerIds || [call.callerId], 'call:state', state);
+    emitToUserRooms(call.calleeIds || [call.calleeId], 'call:state', state);
+  }
+
+  const existingTimer = callTimers.get(`trial:${call.id}`);
+  if (existingTimer) clearTimeout(existingTimer);
+  const delayMs = Math.max(50, Math.min(5000, deadlineMs - Date.now()));
+  const timer = setTimeout(async () => {
+    if (activeCalls.get(call.id) !== call || call.status !== 'connected') return;
+    try {
+      await accountFreeCallUsage(call);
+      if (Object.values(call.freeVoiceUsageSnapshots || {}).some((snapshot) =>
+        Number(snapshot.usedSeconds || 0) >= FREE_TRIAL_VOICE_SECONDS
+      )) {
+        await endFreeTrialCall(call);
+      } else {
+        await armFreeCallLimit(call);
+      }
+    } catch (error) {
+      console.error(`Free-call usage tracking failed for ${call.id}: ${error.message}`);
+      await endFreeTrialCall(call, 'usage_tracking_failed');
+    }
+  }, delayMs);
+  timer.unref?.();
+  callTimers.set(`trial:${call.id}`, timer);
+  return call.freeCallEndsAt;
 }
 
 // Health check endpoints
@@ -2354,7 +2530,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
   try {
     const currentUserId = String(req.authenticatedUser.id);
 
-    const currentUser = await User.findById(currentUserId).lean();
+    const currentUser = await User.findById(currentUserId);
     if (!canUseAudio(currentUser)) {
       return res.json({
         ok: false,
@@ -2422,8 +2598,10 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
     }
 
     const picked = matchCandidates[Math.floor(Math.random() * matchCandidates.length)];
+    const matchToken = randomMatchTickets.issue(currentUserId, String(picked._id));
     return res.json({
       ok: true,
+      matchToken,
       user: {
         id: String(picked._id),
         name: picked.displayName || picked.name,
@@ -4413,7 +4591,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('call:invite', async ({ to, type } = {}, acknowledge = () => {}) => {
+  socket.on('call:invite', async ({ to, type, randomMatchToken } = {}, acknowledge = () => {}) => {
     console.log(`Call invite received from ${userId} to ${to} (${type}).`);
     if (typeof acknowledge !== 'function') return;
     if (typeof to !== 'string' || to === userId || !['audio', 'video'].includes(type)) {
@@ -4421,150 +4599,210 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Resolve caller and callee docs safely without CastError
-    let callerDoc = null;
-    if (mongoose.isValidObjectId(userId)) callerDoc = await User.findById(userId);
-    if (!callerDoc) callerDoc = await User.findOne({ $or: [{ name: userId }, { email: userId }] });
-
-    let calleeDoc = null;
-    if (mongoose.isValidObjectId(to)) calleeDoc = await User.findById(to);
-    if (!calleeDoc) calleeDoc = await User.findOne({ $or: [{ name: to }, { email: to }] });
-
-    let targetUser = store.users.find((user) => String(user.id) === String(to) || String(user._id) === String(to) || user.name === to);
-    if (!targetUser && calleeDoc) {
-      targetUser = cacheUser(calleeDoc.toObject ? calleeDoc.toObject() : calleeDoc);
-      store.users.push(targetUser);
-    }
-    if (!targetUser && !calleeDoc) {
-      acknowledge({ error: 'User not found' });
+    const reservationId = `invite:${crypto.randomUUID()}`;
+    const reservationIds = new Set([userId, socket.data.altUserId].filter(Boolean).map(String));
+    if ([...reservationIds].some((id) => userCalls.has(id))) {
+      acknowledge({ error: 'You are already on a call.' });
       return;
     }
+    reservationIds.forEach((id) => userCalls.set(id, reservationId));
+    try {
+      // Resolve caller and callee docs safely without CastError
+      let callerDoc = null;
+      if (mongoose.isValidObjectId(userId)) callerDoc = await User.findById(userId);
+      if (!callerDoc) callerDoc = await User.findOne({ $or: [{ name: userId }, { email: userId }] });
 
-    if (!callerDoc || !calleeDoc) {
-      acknowledge({ error: 'User not found' });
-      return;
-    }
+      let calleeDoc = null;
+      if (mongoose.isValidObjectId(to)) calleeDoc = await User.findById(to);
+      if (!calleeDoc) calleeDoc = await User.findOne({ $or: [{ name: to }, { email: to }] });
 
-    const callerCallId = canonicalCallUserId(callerDoc, userId);
-    const calleeCallId = canonicalCallUserId(calleeDoc, to);
-    if (!callerCallId || !calleeCallId) {
-      acknowledge({ error: 'Could not resolve call participants' });
-      return;
-    }
+      let targetUser = store.users.find((user) => String(user.id) === String(to) || String(user._id) === String(to) || user.name === to);
+      if (!targetUser && calleeDoc) {
+        targetUser = cacheUser(calleeDoc.toObject ? calleeDoc.toObject() : calleeDoc);
+        store.users.push(targetUser);
+      }
+      if (!targetUser && !calleeDoc) {
+        acknowledge({ error: 'User not found' });
+        return;
+      }
 
-    const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
-    const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
+      if (!callerDoc || !calleeDoc) {
+        acknowledge({ error: 'User not found' });
+        return;
+      }
 
-    // Check blocks
-    if (callerDoc?.blockedUsers?.some((b) => calleeIds.includes(String(b))) || calleeDoc?.blockedUsers?.some((b) => callerIds.includes(String(b)))) {
-      acknowledge({ error: 'Calling is unavailable for this user.' });
-      return;
-    }
+      const callerCallId = canonicalCallUserId(callerDoc, userId);
+      const calleeCallId = canonicalCallUserId(calleeDoc, to);
+      if (!callerCallId || !calleeCallId || callerCallId === calleeCallId) {
+        acknowledge({ error: 'Could not resolve call participants' });
+        return;
+      }
 
-    // Check online status across all callee ID variants
-    const isOnline = calleeIds.some((id) => (userSockets.get(String(id).toLowerCase())?.size || userSockets.get(String(id))?.size || 0) > 0);
-    if (!isOnline) {
-      console.log(`Call invite rejected: recipient ${to} is offline.`);
-      acknowledge({ error: 'This person is offline' });
-      return;
-    }
-
-    // Check if they are accepted friends
-    const isFriendshipAccepted = await Friendship.exists({
-      status: 'accepted',
-      $or: [
-        { user1: { $in: callerIds }, user2: { $in: calleeIds } },
-        { user1: { $in: calleeIds }, user2: { $in: callerIds } },
-      ],
-    });
-
-    if (type === 'audio') {
-      if (!isFriendshipAccepted && !canUseAudio(callerDoc)) {
+      const hasRandomMatchToken = typeof randomMatchToken === 'string' && randomMatchToken.length > 0;
+      const isRandomMatch = hasRandomMatchToken
+        && randomMatchTickets.matches(randomMatchToken, callerCallId, calleeCallId);
+      if (hasRandomMatchToken && !isRandomMatch) {
         acknowledge({
-          error: 'Your 10-minute free trial has ended. Please purchase a subscription to continue speaking practice.',
+          error: 'This random match has expired. Find another co-learner and try again.',
+          code: 'random_match_expired',
+        });
+        return;
+      }
+      if (isRandomMatch && type !== 'audio') {
+        acknowledge({ error: 'Random matching is available for audio calls only.' });
+        return;
+      }
+      if (!isRandomMatch && !isPaidSubscriber(callerDoc)) {
+        acknowledge({
+          error: 'An active subscription is required to call a specific co-learner.',
           code: 'subscription_required',
         });
         return;
       }
-      if (!isFriendshipAccepted && !canUseAudio(calleeDoc)) {
+
+      const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
+      const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
+      if (
+        callerIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId)
+        || calleeIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId)
+      ) {
+        acknowledge({ error: 'One of you is already on another call' });
+        return;
+      }
+      callerIds.forEach((id) => {
+        userCalls.set(String(id), reservationId);
+        reservationIds.add(String(id));
+      });
+
+      // Check blocks
+      if (callerDoc?.blockedUsers?.some((b) => calleeIds.includes(String(b))) || calleeDoc?.blockedUsers?.some((b) => callerIds.includes(String(b)))) {
+        acknowledge({ error: 'Calling is unavailable for this user.' });
+        return;
+      }
+
+      // Check online status across all callee ID variants
+      const isOnline = calleeIds.some((id) => (userSockets.get(String(id).toLowerCase())?.size || userSockets.get(String(id))?.size || 0) > 0);
+      if (!isOnline) {
+        console.log(`Call invite rejected: recipient ${to} is offline.`);
+        acknowledge({ error: 'This person is offline' });
+        return;
+      }
+
+      // Check if they are accepted friends
+      const isFriendshipAccepted = await Friendship.exists({
+        status: 'accepted',
+        $or: [
+          { user1: { $in: callerIds }, user2: { $in: calleeIds } },
+          { user1: { $in: calleeIds }, user2: { $in: callerIds } },
+        ],
+      });
+
+      if (type === 'audio') {
+        if (isRandomMatch && !canUseAudio(callerDoc)) {
+          acknowledge({
+            error: 'Your 10-minute free trial has ended. Please purchase a subscription to continue speaking practice.',
+            code: 'subscription_required',
+          });
+          return;
+        }
+        if (!canUseAudio(calleeDoc)) {
+          acknowledge({
+            error: 'This learner has no audio-call time available right now.',
+            code: 'recipient_subscription_required',
+          });
+          return;
+        }
+      }
+
+      // Video calls: allowed if friends, or test mode, or active Pro subscription
+      let restrictedForRecipient = false;
+      if (type === 'video') {
+        if (!isFriendshipAccepted && !canStartSubscribedCall(callerDoc, calleeDoc)) {
+          const callerHasSubscription = isPaidSubscriber(callerDoc);
+          acknowledge({
+            error: callerHasSubscription
+              ? 'This co-learner needs an active subscription before you can call them.'
+              : 'An active subscription is required to make video calls.',
+            code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
+          });
+          return;
+        }
+        const canCallerVideo = isFriendshipAccepted || TEST_ENTITLEMENTS_ENABLED || (callerDoc && canUseVideo(callerDoc));
+        if (!canCallerVideo) {
+          acknowledge({
+            error: 'Video calling requires an active PRO subscription.',
+            code: 'video_plan_required',
+          });
+          return;
+        }
+        restrictedForRecipient = !isFriendshipAccepted && !TEST_ENTITLEMENTS_ENABLED && Boolean(calleeDoc && !canUseVideo(calleeDoc));
+      }
+
+      const callerInCall = callerIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId);
+      const calleeInCall = calleeIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId);
+      if (callerInCall || calleeInCall) {
+        acknowledge({ error: 'One of you is already on another call' });
+        return;
+      }
+      const recipientSocketIds = connectedSocketIdsForUsers(calleeIds);
+      if (recipientSocketIds.length === 0) {
+        acknowledge({ error: 'This learner went offline. Please find another co-learner.' });
+        return;
+      }
+      if (isRandomMatch && !randomMatchTickets.consume(randomMatchToken, callerCallId, calleeCallId)) {
         acknowledge({
-          error: 'This learner has no audio-call time available right now.',
-          code: 'recipient_subscription_required',
+          error: 'This random match has expired. Find another co-learner and try again.',
+          code: 'random_match_expired',
         });
         return;
       }
-    }
 
-    // Video calls: allowed if friends, or test mode, or active Pro subscription
-    let restrictedForRecipient = false;
-    if (type === 'video') {
-      if (!isFriendshipAccepted && !canStartSubscribedCall(callerDoc, calleeDoc)) {
-        const callerHasSubscription = isPaidSubscriber(callerDoc);
-        acknowledge({
-          error: callerHasSubscription
-            ? 'This co-learner needs an active subscription before you can call them.'
-            : 'An active subscription is required to make video calls.',
-          code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
-        });
-        return;
+      const createdAt = new Date().toISOString();
+      const call = {
+        id: crypto.randomUUID(),
+        callerId: callerCallId,
+        calleeId: calleeCallId,
+        callerIds,
+        calleeIds,
+        type,
+        randomMatch: Boolean(isRandomMatch),
+        status: 'ringing',
+        createdAt,
+      };
+      activeCalls.set(call.id, call);
+      callerIds.forEach((id) => userCalls.set(String(id), call.id));
+      calleeIds.forEach((id) => userCalls.set(String(id), call.id));
+      saveCall(call);
+
+      let caller = store.users.find((user) => callerIds.includes(String(user.id)) || callerIds.includes(String(user._id)));
+      if (!caller && callerDoc) {
+        caller = cacheUser(callerDoc.toObject ? callerDoc.toObject() : callerDoc);
+        store.users.push(caller);
       }
-      const canCallerVideo = isFriendshipAccepted || TEST_ENTITLEMENTS_ENABLED || (callerDoc && canUseVideo(callerDoc));
-      if (!canCallerVideo) {
-        acknowledge({
-          error: 'Video calling requires an active PRO subscription.',
-          code: 'video_plan_required',
-        });
-        return;
+
+      const incomingCall = {
+        callId: call.id,
+        type,
+        createdAt,
+        randomMatch: call.randomMatch,
+        restricted: restrictedForRecipient,
+        restrictionReason: restrictedForRecipient ? 'A BYTALK Plus or Pro subscription is required to accept video calls.' : null,
+        caller: sanitizeUser(caller) || { id: userId, name: caller?.name || 'BYTALK User' },
+      };
+      recipientSocketIds.forEach((socketId) => io.to(socketId).emit('call:incoming', incomingCall));
+
+      console.log(`Call ${call.id} is ringing for ${to}; delivered to ${recipientSocketIds.length} socket(s).`);
+      acknowledge({ callId: call.id, status: 'ringing' });
+      armCallTimeout(call, 'ringing', 35000, () => {
+        finishCall(call, 'missed', null);
+        emitToUserRooms(callerIds, 'call:missed', { callId: call.id, status: 'missed' });
+        emitToUserRooms(calleeIds, 'call:ended', { callId: call.id, status: 'missed' });
+      });
+    } finally {
+      for (const id of reservationIds) {
+        if (userCalls.get(id) === reservationId) userCalls.delete(id);
       }
-      restrictedForRecipient = !isFriendshipAccepted && !TEST_ENTITLEMENTS_ENABLED && Boolean(calleeDoc && !canUseVideo(calleeDoc));
     }
-
-    const callerInCall = callerIds.some((id) => userCalls.has(String(id)));
-    const calleeInCall = calleeIds.some((id) => userCalls.has(String(id)));
-    if (callerInCall || calleeInCall) {
-      acknowledge({ error: 'One of you is already on another call' });
-      return;
-    }
-
-    const createdAt = new Date().toISOString();
-    const call = {
-      id: crypto.randomUUID(),
-      callerId: callerCallId,
-      calleeId: calleeCallId,
-      callerIds,
-      calleeIds,
-      type,
-      status: 'ringing',
-      createdAt,
-    };
-    activeCalls.set(call.id, call);
-    callerIds.forEach((id) => userCalls.set(String(id), call.id));
-    calleeIds.forEach((id) => userCalls.set(String(id), call.id));
-    saveCall(call);
-
-    let caller = store.users.find((user) => callerIds.includes(String(user.id)) || callerIds.includes(String(user._id)));
-    if (!caller && callerDoc) {
-      caller = cacheUser(callerDoc.toObject ? callerDoc.toObject() : callerDoc);
-      store.users.push(caller);
-    }
-
-    // Emit to ALL callee rooms with deduplication to ensure 100% receipt
-    emitToUserRooms(calleeIds, 'call:incoming', {
-      callId: call.id,
-      type,
-      createdAt,
-      restricted: restrictedForRecipient,
-      restrictionReason: restrictedForRecipient ? 'A BYTALK Plus or Pro subscription is required to accept video calls.' : null,
-      caller: sanitizeUser(caller) || { id: userId, name: caller?.name || 'BYTALK User' },
-    });
-
-    console.log(`Call ${call.id} is ringing for ${to}.`);
-    acknowledge({ callId: call.id, status: 'ringing' });
-    armCallTimeout(call, 'ringing', 35000, () => {
-      finishCall(call, 'missed', null);
-      emitToUserRooms(callerIds, 'call:missed', { callId: call.id, status: 'missed' });
-      emitToUserRooms(calleeIds, 'call:ended', { callId: call.id, status: 'missed' });
-    });
   });
 
   socket.on('call:accept', async ({ callId } = {}, acknowledge = () => {}) => {
@@ -4575,6 +4813,43 @@ io.on('connection', (socket) => {
     const isCallee = call && myIds.some((id) => calleeIds.includes(id) || calleeIds.map((x) => x.toLowerCase()).includes(id.toLowerCase()));
     if (!call || !isCallee || call.status !== 'ringing') {
       acknowledge({ error: 'This call is no longer available' });
+      return;
+    }
+    let callerDoc;
+    let calleeDoc;
+    try {
+      [callerDoc, calleeDoc] = await Promise.all([
+        User.findById(call.callerId),
+        User.findById(call.calleeId),
+      ]);
+    } catch (error) {
+      console.error(`Call entitlement verification failed for ${call.id}: ${error.message}`);
+      acknowledge({ error: 'Could not verify call access. Please try again.', code: 'entitlement_check_failed' });
+      return;
+    }
+    const accessError = !call.randomMatch && !isPaidSubscriber(callerDoc)
+      ? {
+        error: 'An active subscription is required to call a specific co-learner.',
+        code: 'subscription_required',
+        reason: 'subscription_required',
+      }
+      : call.type === 'audio' && (!canUseAudio(callerDoc) || !canUseAudio(calleeDoc))
+        ? {
+          error: 'Daily free audio-call time is exhausted for one of the participants.',
+          code: 'subscription_required',
+          reason: 'free_trial_expired',
+        }
+        : null;
+    if (accessError) {
+      try {
+        await finishCall(call, 'cancelled', null);
+      } catch (error) {
+        console.error(`Call access cancellation failed for ${call.id}: ${error.message}`);
+      }
+      const ended = { callId: call.id, status: 'cancelled', reason: accessError.reason };
+      emitToUserRooms(call.callerIds || [call.callerId], 'call:ended', ended);
+      emitToUserRooms(call.calleeIds || [call.calleeId], 'call:ended', ended);
+      acknowledge(accessError);
       return;
     }
     const timer = callTimers.get(call.id);
@@ -4650,7 +4925,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('call:connected', ({ callId } = {}) => {
+  socket.on('call:connected', async ({ callId } = {}) => {
     const call = activeCalls.get(callId);
     if (!call || !participantForCall(call, userId, socket.data.altUserId) || call.status === 'ringing') return;
     const allCallerIds = Array.from(new Set(call.callerIds || [call.callerId]));
@@ -4667,37 +4942,73 @@ io.on('connection', (socket) => {
       call.connectedAt = new Date().toISOString();
       call.status = 'connected';
       saveCall(call);
-
-      // Enforce free trial limit for unsubscribed users
-      Promise.all([
-        User.findById(call.callerId),
-        User.findById(call.calleeId),
-      ]).then(([callerDoc, calleeDoc]) => {
-        const callerSec = getFreeTrialSecondsRemaining(callerDoc);
-        const calleeSec = getFreeTrialSecondsRemaining(calleeDoc);
-        const limitSec = Math.min(callerSec, calleeSec);
-        if (Number.isFinite(limitSec) && limitSec > 0) {
-          const trialTimer = setTimeout(async () => {
-            const current = activeCalls.get(call.id);
-            if (!current || current.status !== 'connected') return;
-            try {
-              await finishCall(current, 'ended', 'system');
-            } catch {}
-            const ended = {
-              callId: current.id,
-              status: 'ended',
-              reason: 'free_trial_expired',
-              endedAt: current.endedAt,
-            };
-            allCallerIds.forEach((id) => emitToUser(id, 'call:ended', ended));
-            allCalleeIds.forEach((id) => emitToUser(id, 'call:ended', ended));
-          }, limitSec * 1000);
-          callTimers.set(`trial:${call.id}`, trialTimer);
-        }
-      }).catch(() => {});
     }
-    emitToUserRooms(allCallerIds, 'call:state', { callId, status: 'connected', connectedAt: call.connectedAt });
-    emitToUserRooms(allCalleeIds, 'call:state', { callId, status: 'connected', connectedAt: call.connectedAt });
+    if (!call.freeVoiceUsageInitialized) {
+      let setupPromise = callUsageSetupPromises.get(call.id);
+      if (!setupPromise) {
+        setupPromise = (async () => {
+          const [callerDoc, calleeDoc] = await Promise.all([
+            User.findById(call.callerId),
+            User.findById(call.calleeId),
+          ]);
+          if (!callerDoc || !calleeDoc) throw new Error('Call participant could not be loaded for usage tracking.');
+
+          const connectedAt = new Date(call.connectedAt);
+          const snapshots = {};
+          for (const [participantId, participant] of [
+            [call.callerId, callerDoc],
+            [call.calleeId, calleeDoc],
+          ]) {
+            if (call.type === 'audio' && !isPaidSubscriber(participant)) {
+              const remainingSeconds = getFreeTrialSecondsRemaining(participant, connectedAt);
+              if (remainingSeconds <= 0) {
+                await participant.save();
+                return false;
+              }
+              snapshots[String(participantId)] = {
+                day: dayKey(connectedAt),
+                usedSeconds: FREE_TRIAL_VOICE_SECONDS - remainingSeconds,
+                accountedAt: connectedAt.toISOString(),
+              };
+            }
+            await participant.save();
+          }
+          call.freeVoiceUsageSnapshots = snapshots;
+          call.freeVoiceUsageInitialized = true;
+          saveCall(call);
+          return true;
+        })();
+        callUsageSetupPromises.set(call.id, setupPromise);
+      }
+
+      let usageReady = false;
+      try {
+        usageReady = await setupPromise;
+      } catch (error) {
+        console.error(`Free-call usage setup failed for ${call.id}: ${error.message}`);
+      } finally {
+        callUsageSetupPromises.delete(call.id);
+      }
+
+      if (!usageReady) {
+        call.connectedAt = null;
+        call.freeVoiceUsageSnapshots = {};
+        await endFreeTrialCall(call, 'subscription_required');
+        return;
+      }
+    }
+
+    let freeCallEndsAt;
+    try {
+      freeCallEndsAt = await armFreeCallLimit(call);
+    } catch (error) {
+      console.error(`Free-call usage tracking failed for ${call.id}: ${error.message}`);
+      await endFreeTrialCall(call, 'usage_tracking_failed');
+      return;
+    }
+    const state = { callId, status: 'connected', connectedAt: call.connectedAt, freeCallEndsAt };
+    emitToUserRooms(allCallerIds, 'call:state', state);
+    emitToUserRooms(allCalleeIds, 'call:state', state);
   });
 
   socket.on('call:end', async ({ callId } = {}, acknowledge = () => {}) => {
