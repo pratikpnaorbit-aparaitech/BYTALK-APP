@@ -1132,7 +1132,9 @@ function App() {
 
       const chosenPartner = onlineRes.user;
       if (!onlineRes.matchToken) {
-        throw new Error('The server did not authorize this random match. Please try again.');
+        const error = new Error('The random-matching server did not return the required call authorization.');
+        error.code = 'match_authorization_missing';
+        throw error;
       }
       lastCalledPartnerIdRef.current = chosenPartner.id;
       recentPartnerHistoryRef.current = [
@@ -1148,8 +1150,10 @@ function App() {
       console.warn('[BYTALK matching error]', err);
       setIsMatchingCall(false);
       Alert.alert(
-        'Connection Notice',
-        'Could not search for online co-learners right now. Please check your connection and try again.'
+        err.code === 'match_authorization_missing' ? 'Random Calling Needs a Backend Update' : 'Connection Notice',
+        err.code === 'match_authorization_missing'
+          ? 'The server found a learner but did not authorize the call. Deploy the latest BYTALK backend to the API configured for this app, then reload and try again.'
+          : 'Could not search for online co-learners right now. Please check your connection and try again.'
       );
     }
   };
