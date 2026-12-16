@@ -2,7 +2,7 @@
   "expo": {
     "name": "BYTALK",
     "slug": "bytalk",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "scheme": "bytalk",
     "orientation": "portrait",
     "newArchEnabled": false,

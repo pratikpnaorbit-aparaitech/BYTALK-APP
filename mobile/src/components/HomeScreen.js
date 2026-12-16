@@ -5,10 +5,13 @@ import {
   Image,
   TouchableOpacity,
   ScrollView,
+  RefreshControl,
   StyleSheet,
   Dimensions,
   Platform,
   Modal,
+  AppState,
+  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -140,7 +143,14 @@ export const INTERVIEW_TOPICS = [
 ];
 
 // Rich, multi-layered professional illustrations matching reference Image 1
-function CardIllustration({ type, color, icon }) {
+function CardIllustration({ type, color, icon, imageUrl }) {
+  if (imageUrl) {
+    return (
+      <View style={styles.illustrationBox}>
+        <Image source={{ uri: imageUrl }} style={{ width: 54, height: 54, borderRadius: 12, resizeMode: "cover" }} />
+      </View>
+    );
+  }
   switch (type) {
     case 'people_chatting':
       return (
@@ -380,11 +390,59 @@ export default function HomeScreen({
   isPro = false,
   freeCreditsRemaining = 5,
   request,
+  socket,
   apiBaseUrl = '',
 }) {
   const [publishedSections, setPublishedSections] = useState(null);
   const [selectedTopic, setSelectedTopic] = useState(null);
   const [selectedSectionId, setSelectedSectionId] = useState(null);
+  const [dynamicCards, setDynamicCards] = useState([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const fetchCards = async () => {
+    try {
+      if (request) {
+        const res = await request('homepage-cards');
+        if (res && res.cards && Array.isArray(res.cards) && res.cards.length > 0) {
+          setDynamicCards(res.cards);
+        }
+      }
+    } catch (e) {
+      console.log('[HomeScreen] fetchCards notice:', e.message);
+    }
+  };
+
+  useEffect(() => {
+    fetchCards();
+  }, [request]);
+
+  // Real-time synchronization with Admin dashboard & App foreground
+  useEffect(() => {
+    if (socket) {
+      const handleUpdate = () => {
+        fetchCards();
+      };
+      socket.on('homepage-cards:updated', handleUpdate);
+      return () => {
+        socket.off('homepage-cards:updated', handleUpdate);
+      };
+    }
+  }, [socket]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        fetchCards();
+      }
+    });
+    return () => sub.remove();
+  }, []);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await fetchCards();
+    setRefreshing(false);
+  };
 
   // Live countdown timer state (hours, minutes, seconds)
   const [timeLeft, setTimeLeft] = useState({ hours: 13, minutes: 15, seconds: 18 });
@@ -432,23 +490,51 @@ export default function HomeScreen({
   }, [request]);
 
   const format2 = (n) => String(n).padStart(2, '0');
-  const sections = publishedSections || [
-    { id: 'general', title: 'General', topics: GENERAL_TOPICS },
-    { id: 'interview', title: 'Interview', topics: INTERVIEW_TOPICS },
-  ];
-  const displaySections = sections.flatMap((section) => {
+  const handlePressCard = (topic) => {
+    const isLocked = Boolean(topic.isLocked || topic.isPremium);
+    if (isLocked && !isPro) {
+      Alert.alert(
+        '👑 PRO Topic Locked',
+        `"${topic.title}" is reserved for BYTALK PRO members. Subscribe to unlock unlimited access to all topics, AI speaking practice, and direct calling!`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Get PRO', onPress: () => onPressGetPro && onPressGetPro() },
+        ]
+      );
+      return;
+    }
+    setSelectedTopic(topic);
+  };
+
+  const sections = React.useMemo(() => {
+    if (dynamicCards && dynamicCards.length > 0) {
+      const active = dynamicCards.filter((c) => c.published !== false);
+      if (active.length > 0) {
+        return [{ id: 'dynamic-cards', title: 'General', topics: active.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)) }];
+      }
+    }
+    return publishedSections || [
+      { id: 'general', title: 'General', topics: GENERAL_TOPICS },
+      { id: 'interview', title: 'Interview', topics: INTERVIEW_TOPICS },
+    ];
+  }, [dynamicCards, publishedSections]);
+
+  const displaySections = React.useMemo(() => {
     const topicsByCategory = new Map();
-    section.topics.forEach((topic) => {
-      const title = topic.category || section.title;
-      if (!topicsByCategory.has(title)) topicsByCategory.set(title, []);
-      topicsByCategory.get(title).push(topic);
+    sections.forEach((section) => {
+      (section.topics || []).forEach((topic) => {
+        const title = topic.category || section.title || 'General';
+        if (!topicsByCategory.has(title)) topicsByCategory.set(title, []);
+        topicsByCategory.get(title).push(topic);
+      });
     });
     return Array.from(topicsByCategory, ([title, sectionTopics]) => ({
-      id: `${section.id}-${title}`,
+      id: `${title.toLowerCase().replace(/\s+/g, '-')}`,
       title,
       topics: sectionTopics,
     }));
-  });
+  }, [sections]);
+
   const activeSection = displaySections.find((section) => section.id === selectedSectionId) || displaySections[0];
   const selectPracticeMode = (mode) => {
     if (!selectedTopic) return;
@@ -462,6 +548,7 @@ export default function HomeScreen({
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={["#8B5CF6"]} />}
       >
         {/* Top Header with History Button */}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingTop: 10, paddingBottom: 6 }}>
@@ -509,19 +596,22 @@ export default function HomeScreen({
           <View style={styles.cardsGrid}>
             {activeSection.topics.map((topic) => {
               const levelBars = topic.bars || (topic.level === 'Hard' ? 3 : topic.level === 'Medium' ? 2 : 1);
+              const isLocked = Boolean(topic.isLocked || topic.isPremium || activeSection?.title?.toLowerCase() === 'interview');
               return (
                 <TouchableOpacity
                   key={topic.id}
-                  onPress={() => setSelectedTopic(topic)}
+                  onPress={() => handlePressCard(topic)}
                   style={styles.cardItem}
                   activeOpacity={0.85}
                   accessibilityRole="button"
                   accessibilityLabel={`Practice ${topic.title}`}
                 >
-                  {/* Crown Badge floating on top center border */}
-                  <View style={styles.crownBadgeFloating}>
-                    <Text style={styles.crownBadgeEmoji}>👑</Text>
-                  </View>
+                  {/* Crown / Lock Badge floating on top center border */}
+                  {isLocked && (
+                    <View style={[styles.crownBadgeFloating, topic.isLocked && { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }]}>
+                      <Text style={styles.crownBadgeEmoji}>{topic.isLocked ? '🔒' : '👑'}</Text>
+                    </View>
+                  )}
 
                   {/* Top Row: Signal Level Bars + Text */}
                   <View style={styles.cardTopRow}>

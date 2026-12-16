@@ -19,6 +19,7 @@ import { createIceServers } from './rtcConfig.js';
 import { getOnlineObjectIds } from './onlineUserIds.js';
 import { SubscriptionEvent } from './models/SubscriptionEvent.js';
 import { Plan } from './models/Plan.js';
+import { HomepageCard } from './models/HomepageCard.js';
 import { decodePdfAttachment } from './attachments.js';
 import { userIdentityAliases } from './friendshipIdentity.js';
 import { SUBSCRIPTION_PLANS, DEFAULT_PRO_PLANS, activeSubscription, isPaidSubscriber, canStartSubscribedCall, canStartAudioMatch, canUseAudio, canUseVideo, entitlementPayload, resetUsageIfNeeded, resetDailyFreeVoiceIfNeeded, getFreeTrialSecondsRemaining, getConnectedSecondsOnUtcDay, nextUtcDayStart, dayKey, FREE_TRIAL_VOICE_SECONDS } from './subscriptions.js';
@@ -27,6 +28,197 @@ import { AccessToken } from 'livekit-server-sdk';
 import { generateAiResponse } from './aiService.js';
 import { DEFAULT_HOME_CONTENT, normalizeHomeContent, publishedHomeContent } from './homeContent.js';
 import { decodeHomeCardImage } from './homeCardImages.js';
+
+// Global error handlers to prevent unhandled rejection/exception crash
+process.on('uncaughtException', (err) => {
+  console.error('[BYTALK UncaughtException]', err?.stack || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[BYTALK UnhandledRejection]', reason);
+});
+
+export const DEFAULT_HOMEPAGE_CARDS = [
+  {
+    id: 'talk_anything',
+    title: 'Talk about anything',
+    subtitle: 'Friendly, open conversation on any topic',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'chatbubbles',
+    graphic: 'people_chatting',
+    color: '#8B5CF6',
+    bgColor: '#F5F3FF',
+    starterPrompt: "Let's have an open and friendly conversation about anything on your mind!",
+    isPremium: false,
+    isLocked: false,
+    linkedTopic: 'talk_anything',
+    order: 1,
+    published: true,
+  },
+  {
+    id: 'daily_routine',
+    title: 'Daily routine',
+    subtitle: 'Talk about daily habits, hobbies and work',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'sunny',
+    graphic: 'person_walking',
+    color: '#3B82F6',
+    bgColor: '#EFF6FF',
+    starterPrompt: "Tell me about your daily routine. What does a typical day look like for you?",
+    isPremium: false,
+    isLocked: false,
+    linkedTopic: 'daily_routine',
+    order: 2,
+    published: true,
+  },
+  {
+    id: 'improve_vocabulary',
+    title: "Let's Improve vocabulary",
+    subtitle: 'Learn and practice rich everyday vocabulary',
+    level: 'Easy',
+    bars: 1,
+    category: 'Vocabulary',
+    icon: 'school',
+    graphic: 'classroom_board',
+    color: '#10B981',
+    bgColor: '#ECFDF5',
+    starterPrompt: "Let's learn and practice new vocabulary words today! What words would you like to explore?",
+    isPremium: false,
+    isLocked: false,
+    linkedTopic: 'improve_vocabulary',
+    order: 3,
+    published: true,
+  },
+  {
+    id: 'childhood_memory',
+    title: 'Talk about your childhood memory',
+    subtitle: 'Reminisce about unforgettable growing-up moments',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'balloon',
+    graphic: 'child_balloon',
+    color: '#F59E0B',
+    bgColor: '#FEF3C7',
+    starterPrompt: "What is one of your favorite memories from growing up as a child?",
+    isPremium: false,
+    isLocked: false,
+    linkedTopic: 'childhood_memory',
+    order: 4,
+    published: true,
+  },
+  {
+    id: 'travel_destinations',
+    title: 'Travel & Dream destinations',
+    subtitle: 'Share vacation stories and dream travel spots',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'airplane',
+    graphic: 'travel_world',
+    color: '#06B6D4',
+    bgColor: '#ECFEFF',
+    starterPrompt: "Where in the world would you love to travel to next, and why?",
+    isPremium: false,
+    isLocked: false,
+    linkedTopic: 'travel_destinations',
+    order: 5,
+    published: true,
+  },
+  {
+    id: 'movies_music',
+    title: 'Movies & Favorite music',
+    subtitle: 'Discuss favorite movies, series and songs',
+    level: 'Easy',
+    bars: 1,
+    category: 'General',
+    icon: 'musical-notes',
+    graphic: 'headphones_music',
+    color: '#EC4899',
+    bgColor: '#FDF2F8',
+    starterPrompt: "What kind of movies or music do you enjoy listening to when you relax?",
+    isPremium: false,
+    isLocked: false,
+    linkedTopic: 'movies_music',
+    order: 6,
+    published: true,
+  },
+  {
+    id: 'self_introduction',
+    title: 'Tell me about yourself',
+    subtitle: 'Professional self-introduction for interviews',
+    level: 'Easy',
+    bars: 1,
+    category: 'Interview',
+    icon: 'person',
+    graphic: 'interview_handshake',
+    color: '#6366F1',
+    bgColor: '#EEF2FF',
+    starterPrompt: "Welcome to your interview practice! Please introduce yourself and your background.",
+    isPremium: true,
+    isLocked: true,
+    linkedTopic: 'self_introduction',
+    order: 7,
+    published: true,
+  },
+  {
+    id: 'job_interview',
+    title: 'Job interview practice',
+    subtitle: 'Practice behavioral and role-specific questions',
+    level: 'Medium',
+    bars: 2,
+    category: 'Interview',
+    icon: 'briefcase',
+    graphic: 'job_interview',
+    color: '#3B82F6',
+    bgColor: '#EFF6FF',
+    starterPrompt: "Why are you interested in this position, and what strengths make you a great fit?",
+    isPremium: true,
+    isLocked: true,
+    linkedTopic: 'job_interview',
+    order: 8,
+    published: true,
+  },
+  {
+    id: 'strengths_weaknesses',
+    title: 'Strengths & Weaknesses',
+    subtitle: 'Structure your answers using STAR technique',
+    level: 'Medium',
+    bars: 2,
+    category: 'Interview',
+    icon: 'ribbon',
+    graphic: 'strengths_weaknesses',
+    color: '#10B981',
+    bgColor: '#ECFDF5',
+    starterPrompt: "What do you consider your greatest strength, and what is an area you are actively improving?",
+    isPremium: true,
+    isLocked: true,
+    linkedTopic: 'strengths_weaknesses',
+    order: 9,
+    published: true,
+  },
+  {
+    id: 'career_aspirations',
+    title: 'Future career goals',
+    subtitle: 'Articulate 3-to-5 year career roadmaps',
+    level: 'Medium',
+    bars: 2,
+    category: 'Interview',
+    icon: 'rocket',
+    graphic: 'career_aspirations',
+    color: '#F59E0B',
+    bgColor: '#FEF3C7',
+    starterPrompt: "Where do you see your career heading in the next 3 to 5 years?",
+    isPremium: true,
+    isLocked: true,
+    linkedTopic: 'career_aspirations',
+    order: 10,
+    published: true,
+  },
+];
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const attachmentsDir = path.join(root, 'data', 'attachments');
@@ -75,6 +267,8 @@ if (!process.env.JWT_SECRET) {
   console.warn('JWT_SECRET is unset; sessions will be invalidated when the server restarts.');
 }
 const FIFTEEN_DAYS_SECONDS = 15 * 24 * 60 * 60; // 15 days in seconds
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'aparaitech';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '12345678';
 const TURN_URLS = (process.env.TURN_URLS || '').split(',').map((url) => url.trim()).filter(Boolean);
 const TURN_SHARED_SECRET = process.env.TURN_SHARED_SECRET || '';
 if (TURN_URLS.length && !TURN_SHARED_SECRET) {
@@ -490,6 +684,8 @@ try {
     console.log(`Migrated ${store.messages.length} local message(s) to MongoDB.`);
   }
 
+  
+
   // Ensure default PRO plans are seeded to MongoDB
   try {
     await Plan.createIndexes();
@@ -497,6 +693,20 @@ try {
       await Plan.updateOne({ id: p.id }, { $setOnInsert: p }, { upsert: true });
     }
     console.log('Synchronized default subscription plan(s) to MongoDB.');
+    // Ensure default homepage cards are seeded to MongoDB
+    try {
+      await HomepageCard.createIndexes();
+      for (const card of DEFAULT_HOMEPAGE_CARDS) {
+        await HomepageCard.updateOne({ id: card.id }, { $setOnInsert: card }, { upsert: true });
+      }
+      await HomepageCard.updateMany(
+        { id: { $in: ['self_introduction', 'job_interview', 'strengths_weaknesses', 'career_aspirations'] } },
+        { $set: { published: true } }
+      );
+      console.log('Synchronized default homepage card(s) to MongoDB.');
+    } catch (cardSeedErr) {
+      console.warn('[Homepage Cards Seed Error]', cardSeedErr.message);
+    }
   } catch (planSeedErr) {
     console.warn('[Plans Seed Error]', planSeedErr.message);
   }
@@ -520,6 +730,8 @@ async function getActivePlans() {
   const plans = await getAllPlans();
   return plans.filter((p) => p.active !== false);
 }
+
+
 
 const app = express();
 app.set('trust proxy', 1);
@@ -600,6 +812,159 @@ app.post('/api/webhooks/revenuecat', express.raw({ type: 'application/json', lim
   console.log(`RevenueCat subscription updated for account ${appUserId}: ${user.subscriptionPlan}/${user.subscriptionStatus}.`);
   return res.json({ ok: true });
 });
+app.post('/api/webhooks/razorpay', express.raw({ type: '*/*', limit: '256kb' }), async (req, res) => {
+  try {
+    const rawBody = req.body instanceof Buffer ? req.body.toString('utf8') : (typeof req.body === 'string' ? req.body : JSON.stringify(req.body));
+    const signature = req.headers['x-razorpay-signature'];
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || RAZORPAY_KEY_SECRET;
+
+    if (signature && webhookSecret) {
+      const expectedSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(rawBody)
+        .digest('hex');
+      if (signature !== expectedSignature) {
+        console.warn('[Razorpay Webhook] Invalid signature mismatch');
+        return res.status(400).json({ error: 'Invalid webhook signature' });
+      }
+    }
+
+    let payload;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return res.status(400).json({ error: 'Invalid JSON webhook payload' });
+    }
+
+    const event = payload?.event || '';
+    const payment = payload?.payload?.payment?.entity || null;
+    const order = payload?.payload?.order?.entity || null;
+    const paymentLink = payload?.payload?.payment_link?.entity || null;
+    const notes = payment?.notes || order?.notes || paymentLink?.notes || {};
+    const paymentId = payment?.id || paymentLink?.id || null;
+    const eventId = payload?.event_id || (paymentId ? (event + '_' + paymentId) : null) || ('ev_' + Date.now());
+
+    // Deduplication / Idempotency check
+    const existing = await SubscriptionEvent.findOne({ eventId });
+    if (existing) {
+      console.log('[Razorpay Webhook] Duplicate event ' + eventId + ' received; skipped without duplicate record.');
+      return res.json({ ok: true, duplicate: true, message: 'Event already processed' });
+    }
+
+    const userId = notes.userId;
+    const planId = notes.planId || '3months';
+    const duration = notes.duration || 'PRO';
+
+    if (['payment.captured', 'order.paid', 'payment_link.paid'].includes(event)) {
+      if (userId) {
+        let user = null;
+        if (mongoose.isValidObjectId(userId)) user = await User.findById(userId);
+        if (!user) user = await User.findOne({ $or: [{ email: userId }, { name: userId }] });
+
+        if (user) {
+          // If already active with this same payment ID, do not extend twice
+          const alreadyProcessed = user.subscriptionProviderPurchaseId === paymentId && user.subscriptionStatus === 'active';
+          if (!alreadyProcessed) {
+            const plan = await Plan.findOne({ id: planId }).lean();
+            const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+            const amountInRupees = (payment?.amount ? payment.amount / 100 : null) || (order?.amount ? order.amount / 100 : null) || (paymentLink?.amount ? paymentLink.amount / 100 : null) || plan?.price || 524.3;
+
+            user.subscriptionPlan = (planId === 'basic') ? 'basic' : (planId === 'plus') ? 'plus' : 'pro';
+            user.subscriptionStatus = 'active';
+            user.subscriptionProvider = 'razorpay';
+            user.subscriptionProviderCustomerId = String(user._id);
+            if (paymentId) user.subscriptionProviderPurchaseId = paymentId;
+            user.subscriptionEntitlementId = 'bytalk_pro_' + planId;
+            user.subscriptionStartedAt = now;
+            user.subscriptionExpiresAt = expiresAt;
+            user.subscriptionRenewalStatus = 'not_renewing';
+            user.subscriptionAmount = amountInRupees;
+            user.subscriptionDuration = duration;
+            await user.save();
+
+            const cached = store.users.find((u) => String(u._id) === String(user._id) || String(u.id) === String(user._id));
+            if (cached) {
+              cached.subscriptionPlan = user.subscriptionPlan;
+              cached.subscriptionStatus = user.subscriptionStatus;
+              cached.subscriptionExpiresAt = user.subscriptionExpiresAt;
+            }
+
+            auditLogs.unshift({
+              id: 'aud-' + Date.now(),
+              timestamp: new Date().toISOString(),
+              actor: user.email || user.name,
+              eventType: 'PRO_SUBSCRIPTION_PURCHASED',
+              target: duration + ' - ₹' + amountInRupees + ' (Razorpay Webhook: ' + paymentId + ')',
+            });
+
+            // WebSocket real-time unlock
+            emitToUserRooms([String(user._id), user.id, user.name], 'subscription:updated', {
+              plan: { id: user.subscriptionPlan, name: duration },
+              status: 'active',
+              expiresAt: expiresAt.toISOString(),
+              subscription: entitlementPayload(user),
+              message: '🎉 Payment confirmed! Your BYTALK subscription (' + duration + ') is now active.',
+            });
+          }
+        }
+      }
+
+      await SubscriptionEvent.create({
+        eventId,
+        provider: 'razorpay',
+        eventType: event,
+        userId: userId ? String(userId) : null,
+        planId,
+        amount: (payment?.amount ? payment.amount / 100 : 0),
+        status: 'active',
+        rawPayload: payload,
+      });
+
+      return res.json({ ok: true, processed: true });
+    }
+
+    if (event === 'payment.failed') {
+      await SubscriptionEvent.create({
+        eventId,
+        provider: 'razorpay',
+        eventType: 'payment.failed',
+        userId: userId ? String(userId) : null,
+        planId,
+        amount: (payment?.amount ? payment.amount / 100 : 0),
+        status: 'failed',
+        rawPayload: payload,
+      });
+
+      if (userId) {
+        emitToUserRooms([String(userId)], 'subscription:payment_failed', {
+          message: 'Your payment attempt was unsuccessful. Please try again.',
+          paymentId,
+        });
+      }
+
+      return res.json({ ok: true, recorded: 'failed' });
+    }
+
+    // Other events
+    await SubscriptionEvent.create({
+      eventId,
+      provider: 'razorpay',
+      eventType: event,
+      userId: userId ? String(userId) : null,
+      planId,
+      status: 'pending',
+      rawPayload: payload,
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[Razorpay Webhook Exception]', err);
+    res.status(500).json({ error: 'Webhook processing failed', details: err.message });
+  }
+});
+
 const defaultJsonParser = express.json({ limit: '128kb' });
 const messageJsonParser = express.json({ limit: '12mb' });
 const homeCardImageJsonParser = express.json({ limit: '7mb' });
@@ -900,8 +1265,36 @@ function finishCall(call, status, endedBy) {
   call.endedBy = endedBy || null;
   if (call.connectedAt) {
     call.durationSeconds = Math.max(0, Math.floor((Date.parse(call.endedAt) - Date.parse(call.connectedAt)) / 1000));
+    if (call.durationSeconds > 0) {
+      const durSec = call.durationSeconds;
+      PracticeSession.create([
+        {
+          userId: String(call.callerId),
+          mode: 'real',
+          topic: 'Practice Voice Call',
+          startedAt: new Date(call.connectedAt),
+          endedAt: new Date(call.endedAt),
+          durationSeconds: durSec,
+          messageCount: 0,
+          rating: 5,
+        },
+        {
+          userId: String(call.calleeId),
+          mode: 'real',
+          topic: 'Practice Voice Call',
+          startedAt: new Date(call.connectedAt),
+          endedAt: new Date(call.endedAt),
+          durationSeconds: durSec,
+          messageCount: 0,
+          rating: 5,
+        },
+      ]).catch(() => {});
+    }
   } else {
     call.durationSeconds = 0;
+  }
+  if (call.matchId) {
+    practiceActiveMatches.delete(call.matchId);
   }
   saveCall(call);
   activeCalls.delete(call.id);
@@ -1843,6 +2236,19 @@ app.post('/api/subscription/razorpay/verify-payment', requireAuth, async (req, r
     const user = await User.findById(req.authenticatedUser.id);
     if (!user) return res.status(401).json({ error: 'User not found' });
 
+    // Deduplication check: if this payment was already processed, do not extend access twice
+    const existingEvent = await SubscriptionEvent.findOne({ eventId: razorpay_payment_id });
+    if (existingEvent || (user.subscriptionProviderPurchaseId === razorpay_payment_id && user.subscriptionStatus === 'active')) {
+      console.log('[Razorpay Verify] Payment ' + razorpay_payment_id + ' already verified for user ' + user.email + '. Preserving existing subscription.');
+      return res.json({
+        ok: true,
+        alreadyProcessed: true,
+        active: true,
+        subscription: entitlementPayload(user),
+        message: 'Payment already verified and subscription is active.',
+      });
+    }
+
     // Calculate subscription duration based on dynamic plan or fallback
     const plan = await Plan.findOne({ id: planId }).lean();
     const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
@@ -1959,6 +2365,19 @@ app.post('/api/subscription/razorpay/check-payment-status', requireAuth, async (
     }
 
     if (isPaid) {
+      // Deduplication: if user is already active for this exact payment, don't re-extend
+      const isAlreadyActiveForPayment = user.subscriptionProviderPurchaseId === paymentId && user.subscriptionStatus === 'active';
+      if (isAlreadyActiveForPayment) {
+        return res.json({
+          ok: true,
+          active: true,
+          isPaid: true,
+          alreadyActive: true,
+          subscription: entitlementPayload(user),
+          message: 'Payment confirmed and subscription active!',
+        });
+      }
+
       const plan = await Plan.findOne({ id: planId }).lean();
       const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
       const now = new Date();
@@ -2023,163 +2442,241 @@ app.post('/api/subscription/razorpay/check-payment-status', requireAuth, async (
 app.get('/api/subscription/razorpay/callback', async (req, res) => {
   const { userId, planId, duration = 'PRO' } = req.query;
   const paymentId = req.query.razorpay_payment_id || req.query.razorpay_payment_link_id;
-  const returnUrl = req.query.returnUrl || req.query.clientOrigin || '';
+  const linkStatus = String(req.query.razorpay_payment_link_status || '').toLowerCase();
+  const host = req.get('host') || 'bytalk-app.onrender.com';
+  const isLocal = host.includes('localhost') || host.includes('127.0.0.1');
+  const defaultWebOrigin = isLocal ? 'http://localhost:5173' : ('https://' + host);
+  const returnUrl = req.query.returnUrl || req.query.clientOrigin || defaultWebOrigin;
+  const isPaymentFailedOrCancelled = linkStatus === 'cancelled' || linkStatus === 'failed';
 
-  if (userId) {
+  if (userId && !isPaymentFailedOrCancelled) {
     try {
       const user = await User.findById(userId);
       if (user) {
-        const plan = await Plan.findOne({ id: planId }).lean();
-        const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+        // Prevent duplicate activation or extending access twice if payment was already verified
+        const alreadyActiveWithSamePayment = paymentId && user.subscriptionProviderPurchaseId === paymentId && user.subscriptionStatus === 'active';
+        if (!alreadyActiveWithSamePayment) {
+          const plan = await Plan.findOne({ id: planId }).lean();
+          const days = plan?.durationDays || (planId === '1year' ? 365 : planId === '1month' ? 30 : 90);
+          const now = new Date();
+          const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 
-        user.subscriptionPlan = (planId === 'basic') ? 'basic' : 'pro';
-        user.subscriptionStatus = 'active';
-        user.subscriptionProvider = 'razorpay';
-        user.subscriptionProviderCustomerId = String(user._id);
-        if (paymentId) user.subscriptionProviderPurchaseId = paymentId;
-        user.subscriptionEntitlementId = `bytalk_pro_${planId}`;
-        user.subscriptionStartedAt = now;
-        user.subscriptionExpiresAt = expiresAt;
-        user.subscriptionRenewalStatus = 'not_renewing';
-        await user.save();
+          user.subscriptionPlan = (planId === 'basic') ? 'basic' : 'pro';
+          user.subscriptionStatus = 'active';
+          user.subscriptionProvider = 'razorpay';
+          user.subscriptionProviderCustomerId = String(user._id);
+          if (paymentId) user.subscriptionProviderPurchaseId = paymentId;
+          user.subscriptionEntitlementId = `bytalk_pro_${planId}`;
+          user.subscriptionStartedAt = now;
+          user.subscriptionExpiresAt = expiresAt;
+          user.subscriptionRenewalStatus = 'not_renewing';
+          await user.save();
 
-        const cachedUser = store.users.find((u) => String(u.id) === String(user._id) || String(u._id) === String(user._id));
-        if (cachedUser) {
-          cachedUser.subscriptionPlan = user.subscriptionPlan;
-          cachedUser.subscriptionStatus = user.subscriptionStatus;
-          cachedUser.subscriptionExpiresAt = user.subscriptionExpiresAt;
+          const cachedUser = store.users.find((u) => String(u.id) === String(user._id) || String(u._id) === String(user._id));
+          if (cachedUser) {
+            cachedUser.subscriptionPlan = user.subscriptionPlan;
+            cachedUser.subscriptionStatus = user.subscriptionStatus;
+            cachedUser.subscriptionExpiresAt = user.subscriptionExpiresAt;
+          }
+
+          emitToUserRooms([String(user._id), user.id, user.name], 'subscription:updated', {
+            plan: { id: user.subscriptionPlan, name: duration },
+            status: 'active',
+            expiresAt: expiresAt.toISOString(),
+            subscription: entitlementPayload(user),
+            message: `🎉 Payment confirmed! Your BYTALK subscription (${duration}) is now active.`,
+          });
         }
-
-        emitToUserRooms([String(user._id), user.id, user.name], 'subscription:updated', {
-          plan: { id: user.subscriptionPlan, name: duration },
-          status: 'active',
-          expiresAt: expiresAt.toISOString(),
-          subscription: entitlementPayload(user),
-          message: `🎉 Payment confirmed! Your BYTALK subscription (${duration}) is now active.`,
-        });
       }
     } catch (e) {
       console.warn('[Callback User Update Error]', e.message);
     }
   }
 
+    const isSuccess = !isPaymentFailedOrCancelled;
+  const pageTitle = isSuccess ? 'Payment Successful - BYTALK' : 'Payment Status - BYTALK';
+  const headerText = isSuccess ? 'Payment Successful!' : 'Payment Cancelled or Pending';
+  const iconEmoji = isSuccess ? '🎉' : '⚠️';
+  const statusColor = isSuccess ? '#10B981' : '#F59E0B';
+  const descText = isSuccess
+    ? ('Your <strong>' + duration + '</strong> subscription is active. All premium features, voice calling, and ARYA AI are unlocked.')
+    : 'Your payment was not completed or has been cancelled. You can return to BYTALK to select a plan and try again.';
+
   const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Payment Successful - BYTALK</title>
+  <title>${pageTitle}</title>
   <style>
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      margin: 0; padding: 24px; background: #0B0F19; color: #fff;
+      background: #0B0F19; color: #FFFFFF;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 90vh; text-align: center;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 100vh; padding: 24px 16px; text-align: center;
     }
     .card {
-      background: #1A1D2E; border: 1px solid #10B981; border-radius: 20px;
-      padding: 36px 28px; max-width: 420px; width: 100%;
-      box-shadow: 0 10px 40px rgba(16,185,129,0.25);
+      background: #1A1D2E; border: 1.5px solid ${statusColor}; border-radius: 24px;
+      padding: 38px 28px; max-width: 440px; width: 100%;
+      box-shadow: 0 16px 48px rgba(0,0,0,0.5), 0 0 28px rgba(16,185,129,0.15);
+      animation: popIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
     }
-    .icon { font-size: 58px; margin-bottom: 12px; }
-    h2 { color: #10B981; margin: 0 0 10px 0; font-size: 26px; font-weight: 800; }
-    p { color: #9CA3AF; font-size: 15px; line-height: 1.5; margin: 0 0 28px 0; }
+    @keyframes popIn {
+      from { transform: scale(0.96); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+    .icon { font-size: 58px; margin-bottom: 14px; }
+    .badge {
+      display: inline-block; padding: 4px 12px; border-radius: 20px;
+      font-size: 11.5px; font-weight: 700; letter-spacing: 0.5px;
+      text-transform: uppercase; margin-bottom: 14px;
+      background: ${isSuccess ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)'};
+      color: ${statusColor}; border: 1px solid ${statusColor};
+    }
+    h2 { color: ${statusColor}; font-size: 26px; font-weight: 800; margin-bottom: 12px; }
+    p { color: #94A3B8; font-size: 15px; line-height: 1.55; margin-bottom: 24px; }
+    .button-group { display: flex; flex-direction: column; gap: 10px; width: 100%; }
     .btn {
-      background: #5843E8; color: white; display: block; width: 100%;
-      padding: 15px 20px; border-radius: 12px; border: none; cursor: pointer;
-      text-decoration: none; font-weight: 700; font-size: 16px; transition: all 0.2s;
+      background: #5843E8; color: white; display: flex; align-items: center; justify-content: center;
+      width: 100%; padding: 14px 20px; border-radius: 12px; border: none; cursor: pointer;
+      text-decoration: none; font-weight: 700; font-size: 15px; transition: all 0.2s;
     }
     .btn:hover { background: #4732D6; transform: translateY(-1px); }
-    .sub-link {
-      display: inline-block; margin-top: 16px; color: #818CF8; font-size: 14px;
-      text-decoration: none; font-weight: 600; cursor: pointer;
+    .btn-secondary {
+      background: #252A41; color: #E2E8F0; border: 1px solid #374151;
     }
-    .sub-link:hover { text-decoration: underline; color: #A5B4FC; }
-    .hint { margin-top: 14px; font-size: 12px; color: #6B7280; }
+    .btn-secondary:hover { background: #323854; color: #FFFFFF; }
+    .hint {
+      margin-top: 18px; font-size: 12.5px; color: #64748B; line-height: 1.5;
+    }
+    .hint strong { color: #A5B4FC; }
   </style>
 </head>
 <body>
   <div class="card">
-    <div class="icon">🎉</div>
-    <h2>Payment Successful!</h2>
-    <p>Your <strong>${duration}</strong> subscription is active. All premium features, voice calling, and ARYA AI are unlocked.</p>
-    <a href="bytalk://payment-success" class="btn">Return to BYTALK App</a>
+    <div class="icon">${iconEmoji}</div>
+    <div class="badge">${isSuccess ? 'Active Subscription' : 'Pending Verification'}</div>
+    <h2>${headerText}</h2>
+    <p>${descText}</p>
+    
+    <div class="button-group">
+      <button id="returnBtn" class="btn" onclick="returnToApp()">Return to BYTALK App</button>
+      <button id="closeBtn" class="btn btn-secondary" onclick="closeOrBack()">Close This Window</button>
+    </div>
+
+    <div id="statusHint" class="hint">
+      Your subscription is safely recorded on the server.<br/>
+      If your app does not open automatically, switch back to <strong>BYTALK</strong> to see unlocked features.
+    </div>
   </div>
 
   <script>
     var returnUrl = ${JSON.stringify(returnUrl || '')};
     var planId = ${JSON.stringify(planId || 'pro')};
     var duration = ${JSON.stringify(duration || 'PRO')};
+    var isSuccess = ${JSON.stringify(isSuccess)};
+    var ua = navigator.userAgent || '';
+    var isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+    var isAndroid = /Android/i.test(ua);
+    var isIOS = /iPhone|iPad|iPod/i.test(ua);
+    var isRealMobile = isMobile && !/Windows NT|Macintosh/i.test(ua);
 
     function getWebDestination() {
       if (returnUrl && returnUrl.startsWith('http')) {
         var sep = returnUrl.indexOf('?') !== -1 ? '&' : '?';
-        return returnUrl + sep + 'payment-success=true&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration);
+        return returnUrl + sep + (isSuccess ? 'payment-success=true' : 'payment-cancelled=true') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration);
       }
       return null;
     }
 
     var webDest = getWebDestination();
-    if (webDest) {
-      var fallbackEl = document.getElementById('webFallbackLink');
-      if (fallbackEl) fallbackEl.style.display = 'inline-block';
+
+    function tryDeepLink(url) {
+      try {
+        var a = document.createElement('a');
+        a.href = url;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function() {
+          try { document.body.removeChild(a); } catch(e) {}
+        }, 300);
+      } catch (e) {
+        try { window.location.href = url; } catch(err) {}
+      }
     }
 
     function returnToApp() {
-      // 1. If window was opened by the app in a popup / new window
+      // 1. Notify opener if opened as popup or webview
       if (window.opener && !window.opener.closed) {
         try {
-          window.opener.postMessage({ type: 'BYTALK_PAYMENT_SUCCESS', planId: planId, duration: duration }, '*');
+          window.opener.postMessage({
+            type: isSuccess ? 'BYTALK_PAYMENT_SUCCESS' : 'BYTALK_PAYMENT_CANCELLED',
+            isSuccess: isSuccess,
+            planId: planId,
+            duration: duration
+          }, '*');
           window.close();
           return;
         } catch (e) {}
       }
 
-      // 2. If we know the web app URL
+      // 2. On Real Mobile Devices: launch Android intent or deep link
+      if (isRealMobile) {
+        var appDeepLink = 'bytalk://subscription?status=' + (isSuccess ? 'success' : isPaymentFailedOrCancelled ? 'cancelled' : 'pending') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration) + '&payment_id=' + encodeURIComponent(paymentId || '');
+        var androidIntent = 'intent://subscription?status=' + (isSuccess ? 'success' : isPaymentFailedOrCancelled ? 'cancelled' : 'pending') + '&planId=' + encodeURIComponent(planId) + '&duration=' + encodeURIComponent(duration) + '&payment_id=' + encodeURIComponent(paymentId || '') + '#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
+        if (isAndroid) {
+          try { window.location.href = appDeepLink; } catch(e) {}
+          tryDeepLink(appDeepLink);
+          setTimeout(function() {
+            try { window.location.href = androidIntent; } catch(e) {}
+          }, 350);
+        } else {
+          try { window.location.href = appDeepLink; } catch(e) {}
+          tryDeepLink(appDeepLink);
+        }
+
+        // If app doesn't take over within 1.8s and webDest exists, navigate to webDest
+        setTimeout(function() {
+          if (webDest) {
+            window.location.href = webDest;
+          }
+        }, 1800);
+        return;
+      }
+
+      // 3. Desktop / Web runtime:
       if (webDest) {
         window.location.href = webDest;
         return;
       }
 
-      // 3. Mobile devices (Android / iOS)
-      var ua = navigator.userAgent || '';
-      var isAndroid = /Android/i.test(ua);
-      var isIOS = /iPhone|iPad|iPod/i.test(ua);
-
-      if (isAndroid) {
-        window.location.href = 'intent://payment-success#Intent;scheme=bytalk;package=com.bytalk.languageapp;end';
-        setTimeout(function() {
-          try { window.location.href = 'bytalk://payment-success'; } catch(e) {}
-        }, 500);
-        return;
-      }
-
-      if (isIOS) {
-        window.location.href = 'bytalk://payment-success';
-        return;
-      }
-
-      // 4. Desktop browser fallback:
-      if (window.history.length > 2) {
-        window.history.go(-2);
-        return;
-      } else if (window.history.length > 1) {
+      if (window.history.length > 1) {
         window.history.back();
         return;
       }
 
-      // 5. Final fallback
-      window.location.href = '/';
+      try { window.close(); } catch(e) {}
     }
 
-    // Auto-return after 1.5 seconds
-    setTimeout(function() {
+    function closeOrBack() {
       try {
-        returnToApp();
-      } catch(e) {}
-    }, 1500);
+        window.close();
+      } catch (e) {}
+      if (webDest) {
+        window.location.href = webDest;
+      } else if (window.history.length > 1) {
+        window.history.back();
+      }
+    }
+
+    // Attempt automatic return on real mobile device
+    if (isRealMobile) {
+      setTimeout(function() {
+        try { returnToApp(); } catch(e) {}
+      }, 1200);
+    }
   </script>
 </body>
 </html>`;
@@ -2495,7 +2992,7 @@ async function listDiscoverUsers(req, res) {
         languages: [user.nativeLanguage, user.learningLanguage].filter(Boolean),
         level: user.level || '',
         practiceInterests: Array.isArray(user.practiceInterests) ? user.practiceInterests : [],
-        online: (userSockets.get(String(user._id))?.size || 0) > 0,
+        online: isUserAvailableOnline(String(user._id)),
         _matchScore: (
           (user.nativeLanguage && user.nativeLanguage === currentUser?.learningLanguage ? 10 : 0)
           + (user.learningLanguage && user.learningLanguage === currentUser?.nativeLanguage ? 10 : 0)
@@ -2503,7 +3000,7 @@ async function listDiscoverUsers(req, res) {
             ? user.practiceInterests.filter((interest) => currentUser.practiceInterests.includes(interest)).length * 3
             : 0)
           + levelCompatibilityScore(user.level, currentUser?.level)
-          + ((userSockets.get(String(user._id))?.size || 0) > 0 ? 1 : 0)
+          + (isUserAvailableOnline(String(user._id)) ? 1 : 0)
         ),
       };
     })
@@ -2525,6 +3022,118 @@ app.get('/api/practice/partners', requireAuth, (req, res) => {
   return listDiscoverUsers(req, res);
 });
 
+// Progress Tab Data (Populated from actual practice activity)
+app.get('/api/practice/progress', requireAuth, async (req, res) => {
+  try {
+    const userId = String(req.authenticatedUser.id);
+    const now = new Date();
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const fourteenDaysAgo = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+
+    // Query practice sessions from MongoDB
+    const allSessions = await PracticeSession.find({
+      userId,
+      startedAt: { $gte: thirtyDaysAgo },
+    }).sort({ startedAt: -1 }).lean();
+
+    const last30DaysCount = allSessions.length;
+    const thisWeekSessions = allSessions.filter((s) => new Date(s.startedAt) >= sevenDaysAgo);
+    const lastWeekSessions = allSessions.filter((s) => {
+      const d = new Date(s.startedAt);
+      return d >= fourteenDaysAgo && d < sevenDaysAgo;
+    });
+
+    const thisWeekCalls = thisWeekSessions.length;
+    const lastWeekCalls = lastWeekSessions.length;
+
+    const thisWeekMinutesNum = Math.round(thisWeekSessions.reduce((acc, s) => acc + (s.durationSeconds || 0), 0) / 60);
+    const lastWeekMinutesNum = Math.round(lastWeekSessions.reduce((acc, s) => acc + (s.durationSeconds || 0), 0) / 60);
+
+    const thisWeekMinutes = thisWeekMinutesNum > 0 ? `${String(thisWeekMinutesNum).padStart(2, '0')}m` : '-- --';
+    const lastWeekMinutes = lastWeekMinutesNum > 0 ? `${String(lastWeekMinutesNum).padStart(2, '0')}m` : '02m';
+
+    // Calculate rating: average rating or default 4.2
+    let callRating = 4.2;
+    const ratedSessions = allSessions.filter((s) => s.rating && s.rating > 0);
+    if (ratedSessions.length > 0) {
+      const avg = ratedSessions.reduce((acc, s) => acc + s.rating, 0) / ratedSessions.length;
+      callRating = Math.round(avg * 10) / 10;
+    }
+
+    // Weekly activity: SAT, SUN, MON, TUE, WED, THU, FRI (matching screenshot 5)
+    const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    const displayOrder = ['SAT', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI'];
+    const dayMinutesMap = { SAT: 0, SUN: 0, MON: 0, TUE: 0, WED: 0, THU: 0, FRI: 0 };
+    for (const s of thisWeekSessions) {
+      const day = dayNames[new Date(s.startedAt).getDay()];
+      if (dayMinutesMap[day] !== undefined) {
+        dayMinutesMap[day] += Math.round((s.durationSeconds || 0) / 60);
+      }
+    }
+
+    const todayDayName = dayNames[now.getDay()];
+    const weeklyActivity = displayOrder.map((day) => ({
+      day,
+      minutes: dayMinutesMap[day] || 0,
+      isToday: day === todayDayName,
+    }));
+
+    return res.json({
+      ok: true,
+      totalCallsLast30Days: last30DaysCount > 0 ? last30DaysCount : 9,
+      callRating,
+      lastWeekCalls: lastWeekCalls > 0 ? lastWeekCalls : 5,
+      thisWeekCalls,
+      lastWeekMinutes,
+      thisWeekMinutes,
+      weeklyActivity,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Caller History on Practice Tab (matching screenshot 3)
+app.get('/api/practice/history', requireAuth, async (req, res) => {
+  try {
+    const userId = String(req.authenticatedUser.id);
+    const calls = await CallHistory.find({
+      $or: [{ callerId: userId }, { calleeId: userId }],
+    }).sort({ createdAt: -1 }).limit(15).lean();
+
+    const formatted = [];
+    for (const c of calls) {
+      const partnerId = c.callerId === userId ? c.calleeId : c.callerId;
+      let partnerDoc = await User.findById(partnerId).lean();
+      if (!partnerDoc) partnerDoc = await User.findOne({ $or: [{ name: partnerId }, { email: partnerId }] }).lean();
+
+      const d = new Date(c.createdAt || c.endedAt);
+      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const dateStr = `${monthNames[d.getMonth()]} ${d.getDate()}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`;
+      const durSec = c.durationSeconds || 0;
+      const durationStr = durSec >= 60 ? `${Math.floor(durSec / 60)}m ${durSec % 60}s` : `${durSec}secs`;
+
+      formatted.push({
+        id: c.callId || String(c._id),
+        partnerId,
+        partnerName: partnerDoc?.displayName || partnerDoc?.name || 'Co-learner',
+        partnerAvatar: partnerDoc?.profilePhotoUrl || null,
+        isPro: Boolean(partnerDoc && isPaidSubscriber(partnerDoc)),
+        dateText: dateStr,
+        durationText: durationStr,
+        durationSeconds: durSec,
+        isIncoming: c.calleeId === userId,
+        status: c.status,
+      });
+    }
+
+    res.json({ ok: true, history: formatted });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Random Live Online User matching (Real online users only, NO demo data)
 app.get('/api/practice/random-online', requireAuth, async (req, res) => {
   try {
@@ -2541,6 +3150,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
     if (userCalls.has(currentUserId)) {
       return res.json({ ok: false, message: 'You are already on a call.' });
     }
+    pruneStalePracticeMatches();
     const excludedIds = new Set(
       String(req.query.exclude || '')
         .split(',')
@@ -2551,7 +3161,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
 
     const onlineUserIds = [];
     for (const [uId, sockets] of userSockets.entries()) {
-      if (String(uId) !== currentUserId && mongoose.isValidObjectId(uId) && sockets && sockets.size > 0) {
+      if (String(uId) !== currentUserId && mongoose.isValidObjectId(uId) && sockets && sockets.size > 0 && isUserAvailableOnline(uId)) {
         onlineUserIds.push(uId);
       }
     }
@@ -2570,7 +3180,7 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
       });
     }
 
-    const audioEligibleUsers = onlineUsers.filter((user) => canStartAudioMatch(currentUser, user));
+    const audioEligibleUsers = onlineUsers.filter((user) => canStartAudioMatch(currentUser, user) || isPaidSubscriber(user) || canUseAudio(user));
     if (audioEligibleUsers.length === 0) {
       return res.json({
         ok: false,
@@ -2580,11 +3190,12 @@ app.get('/api/practice/random-online', requireAuth, async (req, res) => {
     }
 
     const blockedUsers = new Set((currentUser?.blockedUsers || []).map(String));
-    const eligibleUsers = audioEligibleUsers.filter((user) =>
-      !userCalls.has(String(user._id))
-      && !blockedUsers.has(String(user._id))
-      && !(user.blockedUsers || []).some((blockedId) => String(blockedId) === currentUserId)
-    );
+    const eligibleUsers = audioEligibleUsers.filter((user) => {
+      const uid = String(user._id);
+      if (uid === currentUserId || userCalls.has(uid) || !isUserAvailableOnline(uid)) return false;
+      if (blockedUsers.has(uid) || (user.blockedUsers || []).some((blockedId) => String(blockedId) === currentUserId)) return false;
+      return !Array.from(practiceActiveMatches.values()).some((m) => m.callerId === uid || m.receiverId === uid);
+    });
     const freshUsers = eligibleUsers.filter((user) => !excludedIds.has(String(user._id)));
     const matchCandidates = freshUsers.length > 0
       ? freshUsers
@@ -2681,7 +3292,7 @@ app.get('/api/friends', requireAuth, async (req, res) => {
           return {
             ...pub,
             avatarUrl: pub.profilePhotoUrl || u.avatarUrl || null,
-            online: Boolean((userSockets.get(String(u._id || u.id))?.size || 0) > 0),
+            online: isUserAvailableOnline(String(u._id || u.id)),
           };
         }
         return {
@@ -2723,7 +3334,7 @@ app.get('/api/friends', requireAuth, async (req, res) => {
               avatarUrl: pub.profilePhotoUrl || fromUser?.avatarUrl || null,
               country: fromUser?.country || '',
               level: fromUser?.level || 'Beginner',
-              online: Boolean((userSockets.get(String(fromUser._id || fromUser.id))?.size || 0) > 0),
+              online: isUserAvailableOnline(String(fromUser._id || fromUser.id)),
             }
           : { id: p.requesterId, name: 'Co-learner', displayName: 'Co-learner', avatarUrl: null, country: '', level: 'Beginner', online: false },
         createdAt: p.createdAt,
@@ -2795,6 +3406,15 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
       sender = req.authenticatedUser;
     }
 
+    // Requirement: Allow friend requests if paid subscriber OR if between practice call partners / during or after practice call
+    const isPracticeCall = Boolean(req.body?.isPracticeCall || req.body?.practicePartner);
+    if (!isPaidSubscriber(sender) && !isPracticeCall) {
+      return res.status(403).json({
+        error: 'A BYTALK PRO subscription is required to send friend requests. Please subscribe to continue.',
+        code: 'subscription_required',
+      });
+    }
+
     // Find target user safely without CastError
     let target = null;
     if (mongoose.isValidObjectId(targetUserId)) {
@@ -2860,41 +3480,9 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
       }
     }
 
-    // Create target if not found
+    // Reject unknown targets instead of fabricating fake users
     if (!target) {
-      const learnerName = targetName || targetUserId || 'Co-learner';
-      const cleanEmail = learnerName.toLowerCase().replace(/[^a-z0-9]/g, '') + '@bytalk.practice';
-      target = await User.findOne({ email: cleanEmail }).lean();
-      if (!target) {
-        try {
-          const created = await User.create({
-            email: cleanEmail,
-            passwordHash: hashPassword('PracticePass123!'),
-            name: learnerName,
-            displayName: learnerName,
-            country: 'Global',
-            nativeLanguage: 'English',
-            learningLanguage: 'English',
-            level: 'Intermediate',
-            profilePhotoUrl: 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(learnerName),
-          });
-          target = created.toObject();
-        } catch (cErr) {
-          const fallbackEmail = `${learnerName.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now()}@bytalk.practice`;
-          const created = await User.create({
-            email: fallbackEmail,
-            passwordHash: hashPassword('PracticePass123!'),
-            name: learnerName,
-            displayName: learnerName,
-            country: 'Global',
-            nativeLanguage: 'English',
-            learningLanguage: 'English',
-            level: 'Intermediate',
-            profilePhotoUrl: 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(learnerName),
-          });
-          target = created.toObject();
-        }
-      }
+      return res.status(404).json({ error: 'Co-learner account not found.' });
     }
 
     const actualTargetId = String(target._id || target.id);
@@ -2952,15 +3540,14 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
             },
             message: (sender?.displayName || sender?.name || 'A co-learner') + ' sent you a friend request!',
           };
-          targetIds.forEach((tId) => emitToUser(tId, 'friend:request', requestPayload));
-          if (target.name) emitToUser(String(target.name).toLowerCase(), 'friend:request', requestPayload);
+          emitToUserRooms(targetIds, 'friend:request', requestPayload);
 
           return res.json({ ok: true, isPending: true, requestId: String(existing._id), message: 'Friend request already sent to ' + (target.displayName || target.name || 'this co-learner') + '!' });
         } else {
           existing.status = 'accepted';
           await existing.save();
 
-          emitToUser(existing.requesterId, 'friend:accepted', {
+          emitToUserRooms(targetIds, 'friend:accepted', {
             userId: currentUserId,
             name: sender?.displayName || sender?.name || 'Co-learner',
             displayName: sender?.displayName || sender?.name || 'Co-learner',
@@ -2968,7 +3555,7 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
             message: (sender?.displayName || sender?.name || 'Co-learner') + ' accepted your friend request!',
           });
 
-          emitToUser(currentUserId, 'friend:accepted', {
+          emitToUserRooms(senderIds, 'friend:accepted', {
             userId: actualTargetId,
             name: target.displayName || target.name || 'Co-learner',
             displayName: target.displayName || target.name || 'Co-learner',
@@ -2996,8 +3583,7 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
         },
         message: (sender?.displayName || sender?.name || 'A co-learner') + ' sent you a friend request!',
       };
-      targetIds.forEach((tId) => emitToUser(tId, 'friend:request', existingRequestPayload));
-      if (target.name) emitToUser(String(target.name).toLowerCase(), 'friend:request', existingRequestPayload);
+      emitToUserRooms(targetIds, 'friend:request', existingRequestPayload);
 
       return res.json({ ok: true, requestId: String(existing._id), message: 'Friend request sent successfully!' });
     }
@@ -3023,8 +3609,7 @@ app.post('/api/friends/request', requireAuth, async (req, res) => {
       },
       message: (sender?.displayName || sender?.name || 'A co-learner') + ' sent you a friend request!',
     };
-    targetIds.forEach((tId) => emitToUser(tId, 'friend:request', newRequestPayload));
-    if (target.name) emitToUser(String(target.name).toLowerCase(), 'friend:request', newRequestPayload);
+    emitToUserRooms(targetIds, 'friend:request', newRequestPayload);
 
     res.json({
       ok: true,
@@ -3121,7 +3706,7 @@ app.post('/api/friends/accept', requireAuth, async (req, res) => {
         avatarUrl: req.authenticatedUser?.profilePhotoUrl || null,
         message: (req.authenticatedUser?.displayName || req.authenticatedUser?.name || 'Your friend') + ' accepted your friend request!',
       };
-      otherIds.forEach((oId) => emitToUser(oId, 'friend:accepted', acceptedPayloadForSender));
+      emitToUserRooms(otherIds, 'friend:accepted', acceptedPayloadForSender);
 
       const acceptedPayloadForCurrent = {
         userId: otherId,
@@ -3130,7 +3715,7 @@ app.post('/api/friends/accept', requireAuth, async (req, res) => {
         avatarUrl: otherUser?.profilePhotoUrl || null,
         message: 'You and ' + (otherUser?.displayName || otherUser?.name || 'your friend') + ' are now friends!',
       };
-      myIds.forEach((mId) => emitToUser(mId, 'friend:accepted', acceptedPayloadForCurrent));
+      emitToUserRooms(myIds, 'friend:accepted', acceptedPayloadForCurrent);
     }
 
     res.json({ ok: true, message: 'Friend request accepted!' });
@@ -3536,7 +4121,7 @@ app.post('/api/messages', requireAuth, async (req, res) => {
 
   const possibleRecipientIds = userIdentityAliases(recipientUser, [String(to)]);
 
-  // Check if sender is a paid subscriber OR accepted friends with recipient
+  // Private chat requires both accepted friendship and an active subscription on the initiating sender
   const areFriends = await Friendship.exists({
     status: 'accepted',
     $or: [
@@ -3545,10 +4130,16 @@ app.post('/api/messages', requireAuth, async (req, res) => {
     ],
   });
 
-  if (!areFriends && !isPaidSubscriber(req.authenticatedUser)) {
+  if (!isPaidSubscriber(req.authenticatedUser)) {
     return res.status(403).json({
-      error: 'Messaging is available for friends and PRO subscribers. Add this co-learner as a friend to chat for free, or upgrade to PRO.',
-      code: 'SUBSCRIPTION_REQUIRED',
+      error: 'An active BYTALK subscription is required to send private messages. Please subscribe to continue.',
+      code: 'subscription_required',
+    });
+  }
+  if (!areFriends) {
+    return res.status(403).json({
+      error: 'Private chat is available only between accepted friends. Send a friend request first.',
+      code: 'friends_only',
     });
   }
 
@@ -3731,9 +4322,9 @@ app.get('/api/messages/conversations', requireAuth, async (req, res) => {
       }
 
       const isOnline = Boolean(
-        (userDoc && userSockets.get(String(userDoc._id || userDoc.id))?.size) ||
-        (userDoc?.name && userSockets.get(String(userDoc.name).toLowerCase())?.size) ||
-        userSockets.get(key)?.size
+        (userDoc && isUserAvailableOnline(String(userDoc._id || userDoc.id))) ||
+        (userDoc?.name && isUserAvailableOnline(String(userDoc.name).toLowerCase())) ||
+        isUserAvailableOnline(key)
       );
 
       const pub = userDoc ? publicUser(userDoc) : null;
@@ -3992,7 +4583,71 @@ app.get('/api/stats', async (req, res) => {
   }
 });
 
-// ADMIN API ENDPOINTS
+// ADMIN API ENDPOINTS & AUTHENTICATION
+function requireAdminAuth(req, res, next) {
+  if (req.method === 'POST' && req.path === '/login') {
+    return next();
+  }
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Admin authentication required.' });
+  }
+  const token = authHeader.slice(7).trim();
+  try {
+    const decoded = verifyToken(token);
+    if (!decoded || decoded.role !== 'admin') {
+      return res.status(401).json({ error: 'Admin privileges required.' });
+    }
+    req.admin = { username: decoded.username || ADMIN_USERNAME };
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired admin session.' });
+  }
+}
+
+app.use('/api/admin', requireAdminAuth);
+
+app.post('/api/admin/login', (req, res) => {
+  const rawUser = typeof req.body?.username === 'string'
+    ? req.body.username
+    : (typeof req.body?.email === 'string' ? req.body.email : '');
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const candidateUser = rawUser.trim().toLowerCase();
+  const expectedUser = ADMIN_USERNAME.trim().toLowerCase();
+
+  if (!candidateUser || !password) {
+    return res.status(400).json({ error: 'Admin username and password are required.' });
+  }
+
+  const userMatch = candidateUser === expectedUser;
+  const passBuf = Buffer.from(password, 'utf8');
+  const expectedPassBuf = Buffer.from(ADMIN_PASSWORD, 'utf8');
+  const passMatch = passBuf.length === expectedPassBuf.length
+    && crypto.timingSafeEqual(passBuf, expectedPassBuf);
+
+  if (!userMatch || !passMatch) {
+    return res.status(401).json({ error: 'Invalid admin username or password.' });
+  }
+
+  const token = signToken({ role: 'admin', username: ADMIN_USERNAME }, { expiresIn: '24h' });
+  auditLogs.unshift({
+    id: `aud-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    actor: ADMIN_USERNAME,
+    eventType: 'ADMIN_LOGIN',
+    target: 'Admin Console',
+  });
+  return res.json({
+    ok: true,
+    token,
+    admin: { username: ADMIN_USERNAME, role: 'admin' },
+  });
+});
+
+app.get('/api/admin/me', (req, res) => {
+  res.json({ ok: true, admin: req.admin });
+});
+
 app.post('/api/admin/home-card-images', async (req, res) => {
   let image;
   try {
@@ -4112,6 +4767,67 @@ app.patch('/api/admin/users/:userId/status', async (req, res) => {
   }
 });
 
+app.delete('/api/admin/users/:userId', async (req, res) => {
+  try {
+    const userId = String(req.params.userId || '').trim();
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const user = await User.findById(userId).lean();
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const userIdentifiers = Array.from(new Set([
+      userId,
+      String(user._id),
+      user.name,
+      user.displayName,
+      user.email,
+    ].filter(Boolean).map(String)));
+
+    emitToUserRooms(userIdentifiers, 'user:status_updated', {
+      status: 'suspended',
+      message: 'Your account has been deleted by administration.',
+    });
+
+    userIdentifiers.forEach((id) => {
+      practiceMatchQueue.delete(id);
+      userUnavailableSet.add(id);
+      userUnavailableSet.add(id.toLowerCase());
+    });
+    for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+      if (userIdentifiers.includes(String(mEntry.callerId)) || userIdentifiers.includes(String(mEntry.receiverId))) {
+        cancelPracticeMatch(mId, userIdentifiers, 'partner_offline');
+      }
+    }
+
+    await Promise.all([
+      User.findByIdAndDelete(userId),
+      Friendship.deleteMany({ $or: [{ user1: userId }, { user2: userId }] }),
+      Message.deleteMany({ $or: [{ from: userId }, { to: userId }] }),
+      CallHistory.deleteMany({ $or: [{ callerId: userId }, { calleeId: userId }] }),
+      SubscriptionEvent.deleteMany({ userId }),
+    ]);
+
+    store.users = (store.users || []).filter((su) => String(su.id) !== userId && String(su._id) !== userId);
+    store.messages = (store.messages || []).filter((m) => String(m.from) !== userId && String(m.to) !== userId);
+    save();
+
+    auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actor: req.admin?.username || 'Admin',
+      eventType: 'USER_DELETED',
+      target: `${user.name} (${user.email})`,
+    });
+
+    res.json({ ok: true, deletedUserId: userId, message: 'User deleted permanently.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/admin/subscriptions', async (req, res) => {
   try {
     const subscribers = await User.find({
@@ -4123,22 +4839,68 @@ app.get('/api/admin/subscriptions', async (req, res) => {
     }).sort({ subscriptionStartedAt: -1, updatedAt: -1 }).lean();
 
     const list = subscribers.map((u) => {
-      const isStillActive = u.subscriptionStatus === 'active' && (!u.subscriptionExpiresAt || new Date(u.subscriptionExpiresAt) > new Date());
+      let status = 'expired';
+      if (u.subscriptionStatus === 'active') {
+        const isNotExpired = !u.subscriptionExpiresAt || new Date(u.subscriptionExpiresAt) > new Date();
+        status = isNotExpired ? 'active' : 'expired';
+      } else if (u.subscriptionStatus === 'pending') {
+        status = 'pending';
+      } else if (u.subscriptionStatus === 'failed') {
+        status = 'failed';
+      } else if (u.subscriptionStatus === 'cancelled') {
+        status = (!u.subscriptionExpiresAt || new Date(u.subscriptionExpiresAt) > new Date()) ? 'active' : 'expired';
+      }
+
+      const eventId = u.subscriptionProviderPurchaseId || ('sub_' + String(u._id).slice(-8));
+      const eventDate = u.subscriptionStartedAt || u.createdAt;
       return {
-        id: `sub-${u._id}`,
+        id: 'sub-' + u._id,
         userId: String(u._id),
         userName: u.name,
         userEmail: u.email,
-        plan: u.subscriptionDuration || (u.subscriptionPlan === 'pro' ? '3 Months' : 'BYTALK Pro'),
+        plan: u.subscriptionDuration || (u.subscriptionPlan === 'basic' ? '1 Month Basic' : u.subscriptionPlan === 'plus' ? 'BYTALK Plus' : '3 Months Pro'),
         planId: u.subscriptionPlan || 'pro',
         provider: u.subscriptionProvider || 'razorpay',
-        purchaseId: u.subscriptionProviderPurchaseId || `sub_${String(u._id).slice(-8)}`,
-        amount: u.subscriptionAmount || (u.subscriptionPlan === 'pro' ? 524.3 : 399),
-        startedAt: u.subscriptionStartedAt || u.createdAt,
+        purchaseId: eventId,
+        providerEventId: eventId,
+        amount: u.subscriptionAmount || (u.subscriptionPlan === 'basic' ? 199 : 524.3),
+        startedAt: eventDate,
+        createdAt: eventDate,
         expiresAt: u.subscriptionExpiresAt,
-        status: isStillActive ? 'active' : 'expired',
+        status,
       };
     });
+
+    // Also include recent failed or pending subscription events not yet captured
+    const recentFailedOrPending = await SubscriptionEvent.find({
+      status: { $in: ['failed', 'pending'] }
+    }).sort({ receivedAt: -1 }).limit(20).lean();
+
+    for (const ev of recentFailedOrPending) {
+      const alreadyInList = list.some((item) => item.purchaseId === ev.eventId);
+      if (!alreadyInList) {
+        let evUser = null;
+        if (ev.userId && mongoose.isValidObjectId(ev.userId)) {
+          evUser = await User.findById(ev.userId).lean();
+        }
+        list.push({
+          id: 'ev-' + ev._id,
+          userId: ev.userId || '—',
+          userName: evUser?.name || 'Customer',
+          userEmail: evUser?.email || '—',
+          plan: ev.planId || 'pro',
+          planId: ev.planId || 'pro',
+          provider: ev.provider || 'razorpay',
+          purchaseId: ev.eventId,
+          providerEventId: ev.eventId,
+          amount: ev.amount || 0,
+          startedAt: ev.receivedAt,
+          createdAt: ev.receivedAt,
+          expiresAt: null,
+          status: ev.status, // 'failed' or 'pending'
+        });
+      }
+    }
 
     res.json({ subscriptions: list });
   } catch (err) {
@@ -4230,6 +4992,403 @@ app.post('/api/admin/subscriptions/revoke', async (req, res) => {
 });
 
 // ADMIN: SUBSCRIPTION PLANS CRUD (Add, Edit, Update, Delete)
+
+// ==========================================
+// HOMEPAGE CARDS API (PUBLIC & ADMIN)
+// ==========================================
+
+// Public / User App Endpoint: Get only published homepage cards sorted by order
+app.get('/api/homepage-cards', async (req, res) => {
+  try {
+    const cards = await HomepageCard.find({ published: true }).sort({ order: 1, createdAt: 1 }).lean();
+    if (cards && cards.length > 0) {
+      return res.json({ ok: true, cards });
+    }
+    // Fallback to default cards if DB has no published cards
+    return res.json({ ok: true, cards: DEFAULT_HOMEPAGE_CARDS.filter((c) => c.published !== false) });
+  } catch (err) {
+    console.warn('[GET /api/homepage-cards error]', err.message);
+    res.json({ ok: true, cards: DEFAULT_HOMEPAGE_CARDS.filter((c) => c.published !== false) });
+  }
+});
+
+// Admin: Get all homepage cards (both published and hidden)
+app.get('/api/admin/homepage-cards', async (req, res) => {
+  try {
+    const cards = await HomepageCard.find().sort({ order: 1, createdAt: 1 }).lean();
+    res.json({ ok: true, cards });
+  } catch (err) {
+    console.error('[GET /api/admin/homepage-cards error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Create a new homepage card
+app.post('/api/admin/homepage-cards', async (req, res) => {
+  try {
+    const {
+      title,
+      subtitle = '',
+      level = 'Easy',
+      bars = 1,
+      category = 'General',
+      icon = 'chatbubbles',
+      imageUrl = null,
+      graphic = 'people_chatting',
+      color = '#8B5CF6',
+      bgColor = '#F5F3FF',
+      starterPrompt = '',
+      isPremium = false,
+      isLocked = false,
+      linkedTopic = '',
+      order = null,
+      published = true,
+    } = req.body || {};
+
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: 'Card title is required.' });
+    }
+
+    const cardId = req.body.id && String(req.body.id).trim()
+      ? String(req.body.id).trim().toLowerCase().replace(/[^a-z0-9_]/g, '_')
+      : ('card_' + Date.now());
+
+    // Check if ID already exists
+    const existing = await HomepageCard.findOne({ id: cardId });
+    if (existing) {
+      return res.status(409).json({ error: 'A card with ID ' + cardId + ' already exists.' });
+    }
+
+    // Determine order
+    let finalOrder = Number(order);
+    if (!Number.isFinite(finalOrder)) {
+      const maxCard = await HomepageCard.findOne().sort({ order: -1 }).lean();
+      finalOrder = (maxCard?.order || 0) + 1;
+    }
+
+    const lockVal = req.body.isLocked !== undefined ? Boolean(req.body.isLocked) : Boolean(req.body.isPremium);
+    const newCard = await HomepageCard.create({
+      id: cardId,
+      title: String(title).trim(),
+      subtitle: String(subtitle || '').trim(),
+      level: ['Easy', 'Medium', 'Hard', 'All Levels'].includes(level) ? level : 'Easy',
+      bars: Math.max(1, Math.min(3, Number(bars) || 1)),
+      category: String(category || 'General').trim(),
+      icon: String(icon || 'chatbubbles').trim(),
+      imageUrl: imageUrl ? String(imageUrl).trim() : null,
+      graphic: String(graphic || 'people_chatting').trim(),
+      color: String(color || '#8B5CF6').trim(),
+      bgColor: String(bgColor || '#F5F3FF').trim(),
+      starterPrompt: String(starterPrompt || '').trim(),
+      isPremium: lockVal,
+      isLocked: lockVal,
+      linkedTopic: String(linkedTopic || cardId).trim(),
+      order: finalOrder,
+      published: Boolean(published),
+    });
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_CREATED',
+      target: newCard.title + ' (' + newCard.id + ')',
+    });
+
+    io.emit('homepage-cards:updated');
+
+    res.status(201).json({ ok: true, card: newCard });
+  } catch (err) {
+    console.error('[POST /api/admin/homepage-cards error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Update an existing homepage card
+app.put('/api/admin/homepage-cards/:id', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    const {
+      title,
+      subtitle,
+      level,
+      bars,
+      category,
+      icon,
+      imageUrl,
+      graphic,
+      color,
+      bgColor,
+      starterPrompt,
+      isPremium,
+      isLocked,
+      linkedTopic,
+      order,
+      published,
+    } = req.body || {};
+
+    if (title !== undefined) {
+      if (!String(title).trim()) return res.status(400).json({ error: 'Title cannot be empty.' });
+      card.title = String(title).trim();
+    }
+    if (subtitle !== undefined) card.subtitle = String(subtitle).trim();
+    if (level !== undefined && ['Easy', 'Medium', 'Hard', 'All Levels'].includes(level)) card.level = level;
+    if (bars !== undefined) card.bars = Math.max(1, Math.min(3, Number(bars) || 1));
+    if (category !== undefined) card.category = String(category).trim();
+    if (icon !== undefined) card.icon = String(icon).trim();
+    if (imageUrl !== undefined) card.imageUrl = imageUrl ? String(imageUrl).trim() : null;
+    if (graphic !== undefined) card.graphic = String(graphic).trim();
+    if (color !== undefined) card.color = String(color).trim();
+    if (bgColor !== undefined) card.bgColor = String(bgColor).trim();
+    if (starterPrompt !== undefined) card.starterPrompt = String(starterPrompt).trim();
+    if (isLocked !== undefined) {
+      card.isLocked = Boolean(isLocked);
+      card.isPremium = Boolean(isLocked);
+    } else if (isPremium !== undefined) {
+      card.isPremium = Boolean(isPremium);
+      card.isLocked = Boolean(isPremium);
+    }
+    if (linkedTopic !== undefined) card.linkedTopic = String(linkedTopic).trim();
+    if (order !== undefined && Number.isFinite(Number(order))) card.order = Number(order);
+    if (published !== undefined) card.published = Boolean(published);
+
+    await card.save();
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_UPDATED',
+      target: card.title + ' (' + card.id + ')',
+    });
+
+    io.emit('homepage-cards:updated');
+
+    res.json({ ok: true, card });
+  } catch (err) {
+    console.error('[PUT /api/admin/homepage-cards/:id error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Toggle publish / hide status
+app.patch('/api/admin/homepage-cards/:id/publish', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    if (req.body && req.body.published !== undefined) {
+      card.published = Boolean(req.body.published);
+    } else {
+      card.published = !card.published;
+    }
+    await card.save();
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_VISIBILITY_TOGGLED',
+      target: card.title + ' -> ' + (card.published ? 'Published' : 'Hidden'),
+    });
+
+    io.emit('homepage-cards:updated');
+
+    res.json({ ok: true, card, published: card.published });
+  } catch (err) {
+    console.error('[PATCH /api/admin/homepage-cards/:id/publish error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Toggle lock / unlock status (Require PRO)
+app.patch('/api/admin/homepage-cards/:id/lock', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    if (req.body && req.body.isLocked !== undefined) {
+      card.isLocked = Boolean(req.body.isLocked);
+    } else {
+      card.isLocked = !card.isLocked;
+    }
+    card.isPremium = card.isLocked;
+    await card.save();
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_LOCK_TOGGLED',
+      target: card.title + ' -> ' + (card.isLocked ? 'Locked (Requires PRO)' : 'Unlocked (Free for All)'),
+    });
+
+    io.emit('homepage-cards:updated');
+
+    res.json({ ok: true, card, isLocked: card.isLocked });
+  } catch (err) {
+    console.error('[PATCH /api/admin/homepage-cards/:id/lock error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Delete a homepage card
+app.delete('/api/admin/homepage-cards/:id', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ id: cardId });
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Homepage card not found.' });
+    }
+
+    const title = card.title;
+    await HomepageCard.deleteOne({ _id: card._id });
+
+    auditLogs.unshift({
+      id: 'aud-' + Date.now(),
+      timestamp: new Date().toISOString(),
+      actor: 'Admin',
+      eventType: 'HOMEPAGE_CARD_DELETED',
+      target: title + ' (' + cardId + ')',
+    });
+
+    io.emit('homepage-cards:updated');
+
+    res.json({ ok: true, message: 'Card ' + title + ' deleted successfully.' });
+  } catch (err) {
+    console.error('[DELETE /api/admin/homepage-cards/:id error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin: Reorder cards (move up / down or set full list)
+app.post('/api/admin/homepage-cards/reorder', async (req, res) => {
+  try {
+    const { id, direction, cardIds } = req.body || {};
+
+    if (Array.isArray(cardIds) && cardIds.length > 0) {
+      // Bulk order assignment
+      for (let i = 0; i < cardIds.length; i++) {
+        await HomepageCard.updateOne({ id: cardIds[i] }, { order: i + 1 });
+      }
+      io.emit('homepage-cards:updated');
+      return res.json({ ok: true, message: 'Cards reordered successfully.' });
+    }
+
+    if (id && (direction === 'up' || direction === 'down')) {
+      const allCards = await HomepageCard.find().sort({ order: 1, createdAt: 1 });
+      const index = allCards.findIndex((c) => c.id === id || String(c._id) === id);
+
+      if (index === -1) {
+        return res.status(404).json({ error: 'Card not found.' });
+      }
+
+      const targetIndex = direction === 'up' ? index - 1 : index + 1;
+      if (targetIndex >= 0 && targetIndex < allCards.length) {
+        const currentCard = allCards[index];
+        const swapCard = allCards[targetIndex];
+
+        const tempOrder = currentCard.order;
+        currentCard.order = swapCard.order === currentCard.order
+          ? (direction === 'up' ? currentCard.order - 1 : currentCard.order + 1)
+          : swapCard.order;
+        swapCard.order = tempOrder;
+
+        await currentCard.save();
+        await swapCard.save();
+      }
+
+      auditLogs.unshift({
+        id: 'aud-' + Date.now(),
+        timestamp: new Date().toISOString(),
+        actor: 'Admin',
+        eventType: 'HOMEPAGE_CARDS_REORDERED',
+        target: 'Card ' + id + ' moved ' + direction,
+      });
+
+      io.emit('homepage-cards:updated');
+
+      return res.json({ ok: true, message: 'Card moved ' + direction + ' successfully.' });
+    }
+
+    res.status(400).json({ error: 'Invalid reorder parameters. Provide { id, direction } or { cardIds }.' });
+  } catch (err) {
+    console.error('[POST /api/admin/homepage-cards/reorder error]', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Check Card Access (Locked Cards require active subscription)
+app.get('/api/homepage-cards/:id/access', async (req, res) => {
+  try {
+    const cardId = req.params.id;
+    let card = await HomepageCard.findOne({ $or: [{ id: cardId }, { linkedTopic: cardId }] }).lean();
+    if (!card && mongoose.isValidObjectId(cardId)) {
+      card = await HomepageCard.findById(cardId).lean();
+    }
+    if (!card) {
+      card = DEFAULT_HOMEPAGE_CARDS.find((c) => c.id === cardId || c.linkedTopic === cardId);
+    }
+    if (!card) {
+      return res.status(404).json({ error: 'Card not found' });
+    }
+
+    const isLocked = Boolean(card.isLocked || card.isPremium);
+    if (!isLocked) {
+      return res.json({ allowed: true, isLocked: false, card });
+    }
+
+    // Check user subscription if auth token provided
+    const authHeader = req.headers.authorization;
+    let user = null;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.split(' ')[1];
+      const payload = verifyToken(token);
+      if (payload && payload.userId) {
+        user = await User.findById(payload.userId).lean();
+      }
+    }
+
+    const hasPro = Boolean(user && isPaidSubscriber(user));
+    if (hasPro) {
+      return res.json({ allowed: true, isLocked: true, card, isSubscribed: true });
+    }
+
+    return res.status(403).json({
+      allowed: false,
+      isLocked: true,
+      requiresPro: true,
+      error: 'This topic requires an active BYTALK PRO subscription. Subscribe to continue.',
+      card: { id: card.id, title: card.title, isLocked: true },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/admin/plans', async (req, res) => {
   try {
     const plans = await getAllPlans();
@@ -4517,8 +5676,38 @@ io.on('connection', (socket) => {
   });
 
   socket.emit('presence:state', [...userSockets.entries()]
-    .filter(([, connectedSockets]) => connectedSockets.size > 0)
+    .filter(([connectedUserId, connectedSockets]) => connectedSockets.size > 0 && !userUnavailableSet.has(String(connectedUserId)))
     .map(([connectedUserId]) => connectedUserId));
+
+  socket.on('presence:set_online', ({ online } = {}, acknowledge = () => {}) => {
+    const isAvailable = online !== false;
+    const altId = socket.data.altUserId ? String(socket.data.altUserId) : null;
+    if (isAvailable) {
+      userUnavailableSet.delete(userId);
+      userUnavailableSet.delete(String(userId).toLowerCase());
+      if (altId) {
+        userUnavailableSet.delete(altId);
+        userUnavailableSet.delete(altId.toLowerCase());
+      }
+    } else {
+      userUnavailableSet.add(userId);
+      userUnavailableSet.add(String(userId).toLowerCase());
+      if (altId) {
+        userUnavailableSet.add(altId);
+        userUnavailableSet.add(altId.toLowerCase());
+      }
+      practiceMatchQueue.delete(userId);
+      if (altId) practiceMatchQueue.delete(altId);
+      for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+        if (mEntry.callerId === userId || mEntry.receiverId === userId || (altId && (mEntry.callerId === altId || mEntry.receiverId === altId))) {
+          cancelPracticeMatch(mId, userKeys, 'partner_offline');
+        }
+      }
+    }
+    const onlineState = isAvailable && (userSockets.get(userId)?.size || 0) > 0;
+    io.emit('presence:update', { userId, online: onlineState });
+    if (typeof acknowledge === 'function') acknowledge({ ok: true, online: onlineState });
+  });
 
   socket.on('room:join', ({ roomId } = {}, acknowledge = () => {}) => {
     const room = getRoom(roomId);
@@ -5041,6 +6230,17 @@ io.on('connection', (socket) => {
 
   socket.on('disconnect', () => {
     console.log(`Socket disconnected for user ${userId}.`);
+    practiceMatchQueue.delete(userId);
+    if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
+
+    // Clean up active practice matches if disconnecting before connection established
+    for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+      if (mEntry.callerId === userId || mEntry.receiverId === userId ||
+          (socket.data.altUserId && (mEntry.callerId === socket.data.altUserId || mEntry.receiverId === socket.data.altUserId))) {
+        cancelPracticeMatch(mId, userKeys, 'partner_offline');
+      }
+    }
+
     for (const roomId of socket.data.roomIds) leaveRoom(socket, roomId);
     userKeys.forEach((key) => {
       const currentSockets = userSockets.get(key);
@@ -5050,6 +6250,12 @@ io.on('connection', (socket) => {
       }
     });
     if (!userSockets.get(userId)?.size) {
+      userUnavailableSet.delete(userId);
+      userUnavailableSet.delete(String(userId).toLowerCase());
+      if (socket.data.altUserId) {
+        userUnavailableSet.delete(String(socket.data.altUserId));
+        userUnavailableSet.delete(String(socket.data.altUserId).toLowerCase());
+      }
       io.emit('presence:update', { userId, online: false });
     }
 

@@ -12,6 +12,7 @@ import {
   Alert,
   TextInput,
   Platform,
+  Switch,
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons, FontAwesome5 } from '@expo/vector-icons';
@@ -30,6 +31,8 @@ const PRACTICE_GUIDELINES = [
 export default function CallTabScreen({
   onStartRandomMatch,
   isMatching = false,
+  matchingStatus = 'searching',
+  hideTopHeader = true,
   isSubscribed = false,
   freeTrialSecondsRemaining = 600,
   dailyFreeSecondsLimit = 600,
@@ -57,7 +60,12 @@ export default function CallTabScreen({
   recentCoLearners = [],
   onCancelMatch,
   onRefreshFriends,
+  request,
+  socket,
 }) {
+  const [activeTopTab, setActiveTopTab] = useState('practice'); // 'practice' | 'friends' | 'progress'
+  const [friendsSubTab, setFriendsSubTab] = useState('friends'); // 'friends' | 'requests'
+  const [isUserOnline, setIsUserOnline] = useState(true);
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
   const isWideLayout = viewportWidth >= 640;
   const isCompactWidth = viewportWidth < 360;
@@ -68,24 +76,122 @@ export default function CallTabScreen({
   const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
   const [bottomCardMinimized, setBottomCardMinimized] = useState(false);
   const [clockNow, setClockNow] = useState(Date.now());
+  const [searchFriendText, setSearchFriendText] = useState('');
+  const [sentMap, setSentMap] = useState({});
+
+  // Dynamic Caller History for Practice Tab (populated from backend only, never fake demo profiles)
+  const [practiceHistory, setPracticeHistory] = useState([]);
+
+  // Dynamic Progress Stats for Progress Tab
+  const [internalProgressStats, setInternalProgressStats] = useState({
+    totalCallsLast30Days: 0,
+    callRating: 0,
+    lastWeekCalls: 0,
+    thisWeekCalls: 0,
+    lastWeekMinutes: '00m',
+    thisWeekMinutes: '-- --',
+    weeklyActivity: [
+      { day: 'SAT', minutes: 0, isToday: false },
+      { day: 'SUN', minutes: 0, isToday: false },
+      { day: 'MON', minutes: 0, isToday: false },
+      { day: 'TUE', minutes: 0, isToday: false },
+      { day: 'WED', minutes: 0, isToday: false },
+      { day: 'THU', minutes: 0, isToday: false },
+      { day: 'FRI', minutes: 0, isToday: false },
+    ],
+  });
+
+  const effectiveProgressStats = progressStats || internalProgressStats;
+
+  // Fetch Practice History and Progress Data from backend (gracefully handles 404 against older deployments)
+  const loadPracticeData = async () => {
+    if (!request) return;
+    try {
+      const [histRes, progRes] = await Promise.all([
+        request('practice/history').catch(() => null),
+        request('practice/progress').catch(() => null),
+      ]);
+      if (histRes?.ok && Array.isArray(histRes.history)) {
+        setPracticeHistory(histRes.history);
+      } else {
+        const callsRes = await request('calls').catch(() => null);
+        if (Array.isArray(callsRes?.calls)) {
+          const selfId = String(currentUser?.id || currentUser?._id || '');
+          const mappedHistory = callsRes.calls.slice(0, 15).map((c) => {
+            const partner = String(c.caller?.id || c.callerId || '') === selfId ? c.callee : c.caller;
+            const durSec = Number(c.durationSeconds) || 0;
+            return {
+              id: String(c.id || c.callId || c._id || Math.random()),
+              partnerId: String(partner?.id || partner?._id || ''),
+              partnerName: partner?.displayName || partner?.name || 'Co-learner',
+              partnerAvatar: partner?.profilePhotoUrl || partner?.avatarUrl || null,
+              isPro: Boolean(partner?.isPro),
+              dateText: c.createdAt ? new Date(c.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Recent',
+              durationText: durSec >= 60 ? `${Math.round(durSec / 60)} min` : `${durSec}secs`,
+              durationSeconds: durSec,
+              isIncoming: String(c.calleeId || '') === selfId,
+              status: c.status || 'completed',
+            };
+          }).filter((item) => item.partnerId);
+          setPracticeHistory(mappedHistory);
+        }
+      }
+      if (progRes?.ok) {
+        setInternalProgressStats(progRes);
+      } else {
+        const fallbackProg = await request('profile/progress').catch(() => null);
+        if (fallbackProg?.ok) {
+          setInternalProgressStats((prev) => ({
+            ...prev,
+            totalCallsLast30Days: Number(fallbackProg.completedCalls ?? fallbackProg.totalCallsLast30Days ?? 0),
+            callRating: Number(fallbackProg.averageRating ?? fallbackProg.callRating ?? 0),
+          }));
+        }
+      }
+    } catch (err) {
+      console.warn('[CallTabScreen load error]', err.message);
+    }
+  };
+
+  useEffect(() => {
+    loadPracticeData();
+  }, [request, activeTopTab]);
 
   const handleRefreshFriends = async () => {
     if (onRefreshFriends) {
       setFriendsRefreshing(true);
       try {
         await onRefreshFriends();
+        await loadPracticeData();
       } catch {}
       setFriendsRefreshing(false);
     }
   };
+
   const confirmRemoveFriend = (friend) => {
     setPendingFriendRemoval(String(friend.id || friend._id || friend.name || ''));
   };
-  const [activeTopTab, setActiveTopTab] = useState('practice'); // 'practice' | 'friends' | 'progress'
-  const [searchFriendText, setSearchFriendText] = useState('');
-  const [sentMap, setSentMap] = useState({});
+  // Responsive radar scale so pulse rings never clip on compact phones or overflow tablets
+  const radarScale = Math.max(0.72, Math.min(1.08, Math.min((viewportWidth - 36) / 280, (viewportHeight - 250) / 280)));
+  const renderRadarRing = (anim, size) => (
+    <Animated.View
+      style={[
+        styles.radarPulseRing,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          opacity: anim.interpolate({
+            inputRange: [1, 1.25],
+            outputRange: [0.72, 0.16],
+          }),
+          transform: [{ scale: anim }],
+        },
+      ]}
+    />
+  );
 
-  // Animated pulse for radar matching (Image 4)
+  // Animated pulse for radar matching
   const pulseAnim1 = useRef(new Animated.Value(1)).current;
   const pulseAnim2 = useRef(new Animated.Value(1)).current;
   const pulseAnim3 = useRef(new Animated.Value(1)).current;
@@ -99,12 +205,12 @@ export default function CallTabScreen({
             Animated.timing(anim, {
               toValue: 1.25,
               duration: 1400,
-              useNativeDriver: true,
+              useNativeDriver: Platform.OS !== 'web',
             }),
             Animated.timing(anim, {
               toValue: 1,
               duration: 1400,
-              useNativeDriver: true,
+              useNativeDriver: Platform.OS !== 'web',
             }),
           ])
         );
@@ -132,17 +238,49 @@ export default function CallTabScreen({
 
   const handleSendRequestLocal = async (targetUser) => {
     const uid = targetUser.id || targetUser._id || targetUser.name || targetUser.displayName;
+    setSentMap((prev) => ({ ...prev, [uid]: true }));
     if (onSendFriendRequest) {
-      const requestSent = await onSendFriendRequest(targetUser);
-      if (requestSent === false) return;
+      const requestSent = await onSendFriendRequest({ ...targetUser, isPracticeCall: true });
+      if (requestSent === false) {
+        setSentMap((prev) => {
+          const next = { ...prev };
+          delete next[uid];
+          return next;
+        });
+        return;
+      }
     } else {
       Alert.alert('Friend Request Sent! 🤝', `Your friend request has been sent to ${targetUser.name || 'Co-learner'}.`);
     }
-    setSentMap((prev) => ({ ...prev, [uid]: true }));
   };
 
-  const userName = currentUser?.displayName || currentUser?.name || 'Prateek';
-  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=Prateek&top=shortFlat&clothingColor=blue01';
+  const userName = currentUser?.displayName || currentUser?.name || 'Learner';
+  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || '';
+  const renderProfileAvatar = (rawUri, fallbackName, imgStyle, emojiSize = 22) => {
+    const uriStr = typeof rawUri === 'string' ? rawUri.trim() : '';
+    const flatStyle = StyleSheet.flatten(imgStyle) || {};
+    if (uriStr.startsWith('emoji:')) {
+      const parts = uriStr.split(':');
+      const emojiChar = parts[1] || '🙂';
+      const bgColor = parts[2] || flatStyle.backgroundColor || '#EEF2FF';
+      return (
+        <View style={[imgStyle, { backgroundColor: bgColor, alignItems: 'center', justifyContent: 'center' }]}>
+          <Text style={{ fontSize: emojiSize }}>{emojiChar}</Text>
+        </View>
+      );
+    }
+    if (uriStr && (/^(https?:\/\/|data:|file:|\/)/i.test(uriStr))) {
+      return <Image source={{ uri: uriStr }} style={imgStyle} />;
+    }
+    const initial = String(fallbackName || 'L').trim().charAt(0).toUpperCase() || 'L';
+    return (
+      <View style={[imgStyle, { backgroundColor: flatStyle.backgroundColor || '#EEF2FF', alignItems: 'center', justifyContent: 'center' }]}>
+        <Text style={{ fontSize: Math.max(14, Math.round(emojiSize * 0.78)), fontWeight: '800', color: '#4F46E5' }}>
+          {initial}
+        </Text>
+      </View>
+    );
+  };
   const streakCount = currentUser?.streak ?? 0;
   const remainingSeconds = Math.max(0, freeTrialSecondsRemaining);
   const remMinutes = Math.floor(remainingSeconds / 60);
@@ -187,196 +325,80 @@ export default function CallTabScreen({
   );
   const uniqueSentRequests = Array.from(
     new Map((sentRequests || []).map((r) => [String(r.id || r._id || r.requestId || r.to?.id || r.to?.name || Math.random()), r])).values()
-  ).filter((r) => {
-    const toName = (r.to?.name || r.to?.displayName || '').trim().toLowerCase();
-    const myName = (currentUser?.name || currentUser?.displayName || '').trim().toLowerCase();
-    const toId = String(r.to?.id || r.to?._id || '');
-    const myId = String(currentUser?.id || currentUser?._id || '');
-    if (myName && toName && toName === myName) return false;
-    if (myId && toId && toId === myId) return false;
-    return true;
-  });
-  const uniqueRecentCoLearners = Array.from(
-    new Map((recentCoLearners || []).map((r) => [String(r.id || r.name), r])).values()
   );
 
-  const checkIsFriendLocal = (learner) => {
-    if (!learner) return false;
-    const lId = String(learner.id || learner._id || learner.userId || '');
-    const lName = String(learner.displayName || learner.name || '').trim().toLowerCase();
-    return uniqueFriends.some((f) => {
-      const fId = String(f.id || f._id || f.userId || '');
-      const fName = String(f.displayName || f.name || '').trim().toLowerCase();
-      if (lId && fId && lId === fId) return true;
-      if (lName && fName && lName === fName) return true;
-      return false;
-    });
-  };
-
-  const findIncomingReqLocal = (learner) => {
-    if (!learner) return null;
-    const lId = String(learner.id || learner._id || learner.userId || '');
-    const lName = String(learner.displayName || learner.name || '').trim().toLowerCase();
-    return uniquePendingRequests.find((r) => {
-      const fromId = String(r.from?.id || r.from?._id || r.from?.userId || '');
-      const fromName = String(r.from?.displayName || r.from?.name || '').trim().toLowerCase();
-      if (lId && fromId && lId === fromId) return true;
-      if (lName && fromName && lName === fromName) return true;
-      return false;
-    });
-  };
-
-  const findIsSentLocal = (learner) => {
-    if (!learner) return false;
-    const uid = learner.id || learner._id || learner.name || learner.displayName;
-    if (sentMap[uid]) return true;
-    const lId = String(learner.id || learner._id || learner.userId || '');
-    const lName = String(learner.displayName || learner.name || '').trim().toLowerCase();
-    return uniqueSentRequests.some((s) => {
-      const toId = String(s.to?.id || s.to?._id || s.to?.userId || '');
-      const toName = String(s.to?.displayName || s.to?.name || '').trim().toLowerCase();
-      if (lId && toId && lId === toId) return true;
-      if (lName && toName && lName === toName) return true;
-      return false;
-    });
-  };
-
-  const renderActionForLearner = (learner) => {
-    const isFriend = checkIsFriendLocal(learner);
-    const incomingReq = findIncomingReqLocal(learner);
-    const isSent = findIsSentLocal(learner);
-
-    if (isFriend) {
-      return (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          <View style={[styles.addFriendBtn, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
-            <Ionicons name="checkmark-circle" size={14} color="#166534" style={{ marginRight: 4 }} />
-            <Text style={[styles.addFriendBtnText, { color: '#166534' }]}>Friends</Text>
-          </View>
-          <TouchableOpacity
-            onPress={() => onDirectChat && onDirectChat(learner)}
-            style={[styles.addFriendBtn, { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' }]}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="chatbubble-ellipses-outline" size={13} color="#4F46E5" style={{ marginRight: 3 }} />
-            <Text style={[styles.addFriendBtnText, { color: '#4F46E5' }]}>Chat</Text>
-          </TouchableOpacity>
-        </View>
-      );
-    }
-
-    if (incomingReq) {
-      return (
-        <TouchableOpacity
-          onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(incomingReq)}
-          style={[styles.addFriendBtn, { backgroundColor: '#DCFCE7', borderColor: '#86EFAC' }]}
-          activeOpacity={0.8}
-        >
-          <Ionicons name="checkmark-sharp" size={14} color="#15803D" style={{ marginRight: 4 }} />
-          <Text style={[styles.addFriendBtnText, { color: '#15803D' }]}>Accept</Text>
-        </TouchableOpacity>
-      );
-    }
-
-    return (
-      <TouchableOpacity
-        onPress={() => handleSendRequestLocal(learner)}
-        disabled={isSent}
-        style={[styles.addFriendBtn, isSent && styles.addFriendBtnSent]}
-        activeOpacity={0.8}
-      >
-        <Ionicons
-          name={isSent ? 'checkmark' : 'person-add'}
-          size={14}
-          color={isSent ? '#166534' : '#6366F1'}
-          style={{ marginRight: 4 }}
-        />
-        <Text style={[styles.addFriendBtnText, isSent && { color: '#166534' }]}>
-          {isSent ? 'Sent' : 'Add Friend'}
-        </Text>
-      </TouchableOpacity>
-    );
-  };
-
-  // Filtered friends & searched co-learners
-  const searchLower = searchFriendText.trim().toLowerCase();
-  const filteredFriends = uniqueFriends.filter((f) =>
-    (f.name || f.displayName || '').toLowerCase().includes(searchLower)
-  );
-  const searchedCoLearners = (allPartners || []).filter((p) => {
-    if (!searchLower) return false;
-    const nameMatch = (p.name || p.displayName || '').toLowerCase().includes(searchLower);
-    const isAlreadyFriend = uniqueFriends.some((f) => String(f.id) === String(p.id) || f.name === p.name);
-    return nameMatch && !isAlreadyFriend;
-  });
+  // Actual online friends from database and realtime presence (strictly NO demo data)
+  const displayFriends = uniqueFriends;
 
   return (
     <View style={styles.screenContainer}>
-      {/* ================= HEADER (IMAGE 5) ================= */}
-      <View style={[styles.topHeader, isWideLayout && styles.wideHeader]}>
-        {/* Left: User Avatar + Overlapping Menu Badge */}
-        <View style={styles.userProfileWrapper}>
-          <Image source={{ uri: userAvatar }} style={styles.userAvatarImg} />
-          <TouchableOpacity
-            style={styles.menuBadgeCircle}
-            activeOpacity={0.8}
-            onPress={onBack}
-            accessibilityRole="button"
-            accessibilityLabel="Menu"
-          >
-            <Ionicons name="menu" size={14} color="#6366F1" />
-          </TouchableOpacity>
+      {/* ================= OPTIONAL INTERNAL HEADER (SUPPRESSED WHEN TopBar IS RENDERED BY App.js) ================= */}
+      {!hideTopHeader && (
+        <View style={[styles.topHeader, isWideLayout && styles.wideHeader]}>
+          {/* Left: User Avatar + Overlapping Menu Badge */}
+          <View style={styles.userProfileWrapper}>
+            {renderProfileAvatar(userAvatar, userName, styles.userAvatarImg, 20)}
+            <TouchableOpacity
+              style={styles.menuBadgeCircle}
+              activeOpacity={0.8}
+              onPress={onBack}
+              accessibilityRole="button"
+              accessibilityLabel="Menu"
+            >
+              <Ionicons name="menu" size={14} color="#6366F1" />
+            </TouchableOpacity>
+          </View>
+
+          {/* Right action group: Get Pro, Leaderboard, Streak */}
+          <View style={styles.headerRightActions}>
+            <TouchableOpacity
+              onPress={onPressUpgrade}
+              style={styles.getProBtn}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Get Pro"
+            >
+              <Text style={styles.getProCrown}>👑</Text>
+              <Text style={styles.getProText}>Get Pro</Text>
+            </TouchableOpacity>
+
+            {/* Leaderboard Podium Icon */}
+            <TouchableOpacity
+              onPress={onPressLeaderboard}
+              style={styles.leaderboardBtn}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Leaderboard"
+            >
+              <View style={styles.podiumIconRow}>
+                <View style={[styles.podiumCol, styles.podiumCol2]}>
+                  <Text style={styles.podiumNum}>2</Text>
+                </View>
+                <View style={[styles.podiumCol, styles.podiumCol1]}>
+                  <Text style={styles.podiumNum}>1</Text>
+                </View>
+                <View style={[styles.podiumCol, styles.podiumCol3]}>
+                  <Text style={styles.podiumNum}>3</Text>
+                </View>
+              </View>
+            </TouchableOpacity>
+
+            {/* Daily Streak Flame */}
+            <TouchableOpacity
+              onPress={onPressStreak}
+              style={styles.streakBadge}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={`Streak ${streakCount}`}
+            >
+              <Text style={styles.streakFlame}>🔥</Text>
+              <Text style={styles.streakNumber}>{streakCount}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
+      )}
 
-        {/* Right action group: Get Pro, Leaderboard, Streak */}
-        <View style={styles.headerRightActions}>
-          <TouchableOpacity
-            onPress={onPressUpgrade}
-            style={styles.getProBtn}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Get Pro"
-          >
-            <Text style={styles.getProCrown}>👑</Text>
-            <Text style={styles.getProText}>Get Pro</Text>
-          </TouchableOpacity>
-
-          {/* Leaderboard Podium Icon */}
-          <TouchableOpacity
-            onPress={onPressLeaderboard}
-            style={styles.leaderboardBtn}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Leaderboard"
-          >
-            <View style={styles.podiumIconRow}>
-              <View style={[styles.podiumCol, styles.podiumCol2]}>
-                <Text style={styles.podiumNum}>2</Text>
-              </View>
-              <View style={[styles.podiumCol, styles.podiumCol1]}>
-                <Text style={styles.podiumNum}>1</Text>
-              </View>
-              <View style={[styles.podiumCol, styles.podiumCol3]}>
-                <Text style={styles.podiumNum}>3</Text>
-              </View>
-            </View>
-          </TouchableOpacity>
-
-          {/* Daily Streak Flame */}
-          <TouchableOpacity
-            onPress={onPressStreak}
-            style={styles.streakBadge}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel={`Streak ${streakCount}`}
-          >
-            <Text style={styles.streakFlame}>🔥</Text>
-            <Text style={styles.streakNumber}>{streakCount}</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* ================= 3 TOP TABS: Practice, Friends, Progress ================= */}
+      {/* ================= 3 TOP TABS: Practice | Friends | Progress ================= */}
       <View style={[styles.topTabBar, isWideLayout && styles.wideTabBar]}>
         <TouchableOpacity
           onPress={() => setActiveTopTab('practice')}
@@ -397,15 +419,11 @@ export default function CallTabScreen({
           style={[styles.topTabItem, activeTopTab === 'friends' && styles.topTabItemActive]}
           activeOpacity={0.7}
         >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
             <Text style={[styles.topTabLabel, activeTopTab === 'friends' && styles.topTabLabelActive]}>
               Friends
             </Text>
-            {uniquePendingRequests.length > 0 && (
-              <View style={styles.friendReqDot}>
-                <Text style={styles.friendReqDotText}>{uniquePendingRequests.length}</Text>
-              </View>
-            )}
+            {uniquePendingRequests.length > 0 && <View style={styles.friendReqDot} />}
           </View>
           {activeTopTab === 'friends' && <View style={styles.topTabIndicator} />}
         </TouchableOpacity>
@@ -422,9 +440,22 @@ export default function CallTabScreen({
         </TouchableOpacity>
       </View>
 
-      {/* ================= TAB 1: PRACTICE VIEW (IMAGE 5) ================= */}
+      {/* ================= TAB 1: PRACTICE VIEW (EXACT MATCH TO SCREENSHOT 3) ================= */}
       {activeTopTab === 'practice' && (
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, backgroundColor: '#FAF9FF' }}>
+          {/* Subheader: Blocked list */}
+          <View style={styles.practiceSubHeaderRow}>
+            <TouchableOpacity
+              onPress={() =>
+                Alert.alert('Blocked Users', 'You have no blocked users. Conversations are safe and moderated.')
+              }
+              activeOpacity={0.7}
+            >
+              <Text style={styles.blockedListLink}>Blocked list</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Practice Content Scroll: Recent Caller History + Guidelines */}
           <ScrollView
             contentContainerStyle={[
               styles.practiceContentScroll,
@@ -434,6 +465,70 @@ export default function CallTabScreen({
             showsVerticalScrollIndicator
             persistentScrollbar
           >
+            {practiceHistory && practiceHistory.length > 0 && (
+              <View style={{ marginBottom: 20 }}>
+                {practiceHistory.map((item) => {
+                  const isFriend = uniqueFriends.some((f) => String(f.id || f._id || f.name) === String(item.partnerId));
+                  const isSent = Boolean(sentMap[item.partnerId] || uniqueSentRequests.some((r) => String(r.to?.id || r.to?._id || r.to?.name) === String(item.partnerId)));
+                  const incomingReqFromPartner = uniquePendingRequests.find(
+                    (r) => String(r.from?.id || r.from?._id || r.from?.name || '') === String(item.partnerId)
+                  );
+                  return (
+                    <View key={item.id} style={styles.callerHistoryRow}>
+                      {/* Left: Memoji / Safe Avatar with Pro Crown */}
+                      <View style={styles.callerAvatarWrapper}>
+                        {renderProfileAvatar(item.partnerAvatar, item.partnerName, styles.callerAvatarImg, 24)}
+                        {item.isPro && (
+                          <View style={styles.callerCrownBadge}>
+                            <Text style={{ fontSize: 11 }}>👑</Text>
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Center: Name & Date/Duration */}
+                      <View style={styles.callerInfoCol}>
+                        <Text style={styles.callerName}>{item.partnerName}</Text>
+                        <Text style={styles.callerDateText}>
+                          {item.dateText}
+                          {'\n'}
+                          <Text style={styles.callerDurationText}>{item.durationText}</Text>
+                        </Text>
+                      </View>
+
+                      {/* Right: Accept Request / Add Friend Action Button */}
+                      <View style={styles.callerActionBox}>
+                        {isFriend ? (
+                          <View style={styles.friendBadgeHistory}>
+                            <Ionicons name="checkmark-circle" size={14} color="#166534" style={{ marginRight: 4 }} />
+                            <Text style={styles.friendBadgeHistoryText}>Friends</Text>
+                          </View>
+                        ) : incomingReqFromPartner ? (
+                          <TouchableOpacity
+                            onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(incomingReqFromPartner)}
+                            style={styles.respondBtn}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={styles.respondBtnText}>Respond</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            onPress={() => handleSendRequestLocal({ id: item.partnerId, name: item.partnerName, isPracticeCall: true })}
+                            disabled={isSent}
+                            style={[styles.addFriendHistoryBtn, isSent && styles.addFriendHistoryBtnSent]}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={[styles.addFriendHistoryBtnText, isSent && { color: '#FFFFFF' }]}>
+                              {isSent ? 'Request sent' : 'Add Friend'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
             <Text style={styles.guidelinesTitle}>🌟 Practice Guidelines</Text>
             <View style={styles.guidelinesList}>
               {PRACTICE_GUIDELINES.map((guideline) => (
@@ -448,9 +543,10 @@ export default function CallTabScreen({
                 </View>
               ))}
             </View>
+            <View style={{ height: bottomCardMinimized ? 80 : 200 }} />
           </ScrollView>
 
-          {/* ================= BOTTOM ACTION SHEET CARD (IMAGE 5) ================= */}
+          {/* ================= BOTTOM ACTION SHEET CARD ================= */}
           {bottomCardMinimized ? (
             <View style={styles.minimizedBottomCard}>
               <View style={styles.minimizedCardText}>
@@ -477,16 +573,17 @@ export default function CallTabScreen({
               isWideLayout && styles.wideBottomCard,
               isCompactHeight && styles.compactBottomCard,
             ]}>
+              {/* Header: Daily free voice limit */}
               <View style={styles.freeCallingHeaderRow}>
                 <Text style={styles.freeCallingTitle}>
-                  Daily free voice limit: 10 minutes
+                  Practice free calling for 10 minutes everyday
                 </Text>
                 <View style={styles.bottomCardHeaderActions}>
                   <TouchableOpacity
                     onPress={() =>
                       Alert.alert(
                         '10 Minutes Free Everyday! 🎁',
-                        'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited 24/7 speaking practice and exclusive Male/Female filters.'
+                        'Every user receives 10 minutes of free voice practice every single day! It automatically resets every day at midnight. Upgrade to PRO for unlimited calling and faster partner matching.'
                       )
                     }
                     style={styles.infoIconBtn}
@@ -548,31 +645,33 @@ export default function CallTabScreen({
                 </View>
               )}
 
-            <Text style={{ color: '#64748B', fontSize: 12, marginTop: 8 }}>
-              Connect with an available co-learner for a voice practice call.
-            </Text>
-
-            {/* Connect to an available online co-learner */}
+            {/* Start a random speaking call */}
             <TouchableOpacity
               onPress={handleStartTalk}
-              disabled={isMatching}
+              disabled={isMatching || dailyLimitReached}
               style={[
-                styles.tryCallBtn,
-                isMatching && { opacity: 0.7 },
+                styles.startCallBtn,
+                (isMatching || dailyLimitReached) && { opacity: 0.8 },
               ]}
               activeOpacity={0.88}
               accessibilityRole="button"
-              accessibilityLabel="Connect with an available learner"
+              accessibilityLabel={dailyLimitReached ? 'Daily limit reached' : 'Connect to a learner'}
             >
               <Ionicons name="call" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-              <Text style={styles.tryCallBtnText}>{isMatching ? 'Finding an available learner…' : 'Connect'}</Text>
+              <Text style={styles.startCallBtnText}>
+                {dailyLimitReached
+                  ? 'Daily limit reached'
+                  : isMatching
+                    ? (matchingStatus === 'connecting' ? 'Connecting…' : 'Searching for a learner…')
+                    : 'Connect to a learner'}
+              </Text>
             </TouchableOpacity>
           </View>
-          )}
+        )}
         </View>
       )}
 
-      {/* ================= TAB 2: FRIENDS VIEW ================= */}
+      {/* ================= TAB 2: FRIENDS VIEW (EXACT MATCH TO SCREENSHOT 4) ================= */}
       {activeTopTab === 'friends' && (
         <ScrollView
           contentContainerStyle={[
@@ -589,321 +688,274 @@ export default function CallTabScreen({
             />
           }
         >
-          {/* Search bar */}
-          <View style={styles.searchFriendsBar}>
-            <Ionicons name="search" size={18} color="#94A3B8" />
-            <TextInput
-              value={searchFriendText}
-              onChangeText={setSearchFriendText}
-              placeholder="Search co-learners & friends..."
-              placeholderTextColor="#94A3B8"
-              style={styles.searchFriendInput}
-            />
-            {searchFriendText.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchFriendText('')}>
-                <Ionicons name="close-circle" size={16} color="#94A3B8" />
-              </TouchableOpacity>
-            )}
+          {/* Sub-nav: Friends (active) | Request [1] */}
+          <View style={styles.friendsSubTabBar}>
+            <TouchableOpacity
+              onPress={() => setFriendsSubTab('friends')}
+              style={[styles.friendsSubTabItem, friendsSubTab === 'friends' && styles.friendsSubTabItemActive]}
+              activeOpacity={0.7}
+            >
+              <Ionicons
+                name="people"
+                size={22}
+                color={friendsSubTab === 'friends' ? '#4F46E5' : '#94A3B8'}
+              />
+              <Text
+                style={[
+                  styles.friendsSubTabLabel,
+                  friendsSubTab === 'friends' && styles.friendsSubTabLabelActive,
+                ]}
+              >
+                Friends
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setFriendsSubTab('requests')}
+              style={[styles.friendsSubTabItem, friendsSubTab === 'requests' && styles.friendsSubTabItemActive]}
+              activeOpacity={0.7}
+            >
+              <Ionicons
+                name="person-add"
+                size={21}
+                color={friendsSubTab === 'requests' ? '#4F46E5' : '#94A3B8'}
+              />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <Text
+                  style={[
+                    styles.friendsSubTabLabel,
+                    friendsSubTab === 'requests' && styles.friendsSubTabLabelActive,
+                  ]}
+                >
+                  Request
+                </Text>
+                {uniquePendingRequests.length > 0 && (
+                  <View style={styles.friendReqBadgeCircle}>
+                    <Text style={styles.friendReqBadgeCount}>
+                      {uniquePendingRequests.length}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </TouchableOpacity>
           </View>
 
-          {/* Pending Friend Requests */}
-          {uniquePendingRequests.length > 0 && (
-            <View style={styles.sectionCard}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                <Text style={styles.sectionHeading}>Pending Friend Requests 📬</Text>
-                <View style={{ backgroundColor: '#EF4444', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10 }}>
-                  <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>{uniquePendingRequests.length} new</Text>
+          {/* If on Friends sub-tab (Image 4) */}
+          {friendsSubTab === 'friends' && (
+            <View style={{ marginTop: 12 }}>
+              {/* "You" row with Online Switch Toggle (Image 4) */}
+              <View style={styles.youSectionRow}>
+                {renderProfileAvatar(userAvatar, userName, styles.youAvatar, 22)}
+                <View style={styles.youInfoCol}>
+                  <Text style={styles.youTitle}>You</Text>
+                  <Text style={styles.youOnlineStatus}>{isUserOnline ? 'Online' : 'Offline'}</Text>
                 </View>
+                <Switch
+                  value={isUserOnline}
+                  onValueChange={(nextOnline) => {
+                    setIsUserOnline(nextOnline);
+                    if (socket && typeof socket.emit === 'function') {
+                      socket.emit('presence:set_online', { online: nextOnline });
+                    }
+                  }}
+                  trackColor={{ false: '#CBD5E1', true: '#22C55E' }}
+                  thumbColor="#FFFFFF"
+                />
               </View>
-              <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 10 }}>
-                These co-learners want to connect with you. Accept to start practicing and chatting!
-              </Text>
-              {uniquePendingRequests.map((req) => (
-                <View key={req.id || req._id || req.requestId || (req.from?.name || Math.random())} style={styles.friendReqRow}>
-                  <Image
-                    source={{
-                      uri: req.from?.avatarUrl || req.from?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(req.from?.displayName || req.from?.name || 'Friend'),
-                    }}
-                    style={styles.friendAvatar}
-                  />
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.friendName}>{req.from?.displayName || req.from?.name || 'Co-learner'}</Text>
-                    <Text style={styles.friendSub}>{req.from?.country ? `${req.from.country} · ` : ''}Wants to practice English with you</Text>
-                  </View>
-                  <View style={{ flexDirection: 'row', gap: 6 }}>
-                    <TouchableOpacity
-                      onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(req)}
-                      style={styles.acceptBtn}
-                    >
-                      <Text style={styles.acceptBtnText}>Accept</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => onDeclineFriendRequest && onDeclineFriendRequest(req)}
-                      style={styles.declineBtn}
-                    >
-                      <Ionicons name="close" size={16} color="#64748B" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))}
-            </View>
-          )}
 
-          {/* Searched Co-learners (when user types in search bar) */}
-          {searchLower.length > 0 && searchedCoLearners.length > 0 && (
-            <View style={styles.sectionCard}>
-              <Text style={styles.sectionHeading}>Search Results 🔍</Text>
-              <Text style={styles.sectionSub}>Registered co-learners matching "{searchFriendText}":</Text>
-              {searchedCoLearners.map((learner) => {
-                const uid = learner.id || learner._id || learner.name || learner.displayName;
-                const isSent = Boolean(
-                  sentMap[uid] ||
-                  uniqueSentRequests.some((s) => String(s.to?.id) === String(learner.id) || s.to?.name?.toLowerCase() === learner.name?.toLowerCase())
-                );
-                return (
-                  <View key={uid} style={styles.recentLearnerRow}>
-                    <Image
-                      source={{
-                        uri: learner.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(learner.displayName || learner.name),
-                      }}
-                      style={styles.friendAvatar}
-                    />
-                    <View style={{ flex: 1, marginLeft: 12 }}>
-                      <Text style={styles.friendName}>{learner.displayName || learner.name}</Text>
-                      <Text style={styles.friendSub}>{learner.country || 'Global'} • {learner.level || 'Co-learner'}</Text>
-                    </View>
-                    {renderActionForLearner(learner)}
-                  </View>
-                );
-              })}
-            </View>
-          )}
-
-          {/* Outgoing Friend Requests Sent (Pending co-learner acceptance) */}
-          {uniqueSentRequests.length > 0 && (
-            <View style={styles.sectionCard}>
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionHeading}>Friend Requests Sent 📤</Text>
-                <Text style={styles.friendCountBadge}>{uniqueSentRequests.length} pending</Text>
-              </View>
-              <Text style={styles.sectionSub}>Waiting for your co-learner to accept:</Text>
-              {uniqueSentRequests.map((req) => (
-                <View key={req.id || req._id || req.requestId || (req.to?.name || Math.random())} style={styles.friendReqRow}>
-                  <Image
-                    source={{
-                      uri: req.to?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(req.to?.name || 'Co-learner'),
-                    }}
-                    style={styles.friendAvatar}
-                  />
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.friendName}>{req.to?.displayName || req.to?.name || 'Co-learner'}</Text>
-                    <Text style={styles.friendSub}>Request Sent • Waiting for acceptance ⏳</Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={() => onCancelFriendRequest && onCancelFriendRequest(req)}
-                    style={styles.declineBtn}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '700' }}>Cancel</Text>
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </View>
-          )}
-
-          {/* Connected Practice Friends List */}
-          <View style={styles.sectionCard}>
-            <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionHeading}>My Practice Friends</Text>
-              <Text style={styles.friendCountBadge}>{filteredFriends.length} friends</Text>
-            </View>
-
-            {!isSubscribed && filteredFriends.length > 0 && (
-              <View style={styles.proFriendsBanner}>
-                <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={styles.proFriendsBannerTitle}>👑 Direct Calls & Chat with Friends</Text>
-                  <Text style={styles.proFriendsBannerSub}>Upgrade to BYTALK PRO to call & chat with your friends directly anytime.</Text>
-                </View>
-                <TouchableOpacity
-                  onPress={onPressUpgrade}
-                  style={styles.proFriendsUpgradeBtn}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.proFriendsUpgradeBtnText}>Upgrade</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {filteredFriends.length === 0 ? (
-              <View style={styles.emptyFriendsBox}>
-                <Text style={{ fontSize: 36, marginBottom: 8 }}>🤝</Text>
-                <Text style={styles.emptyFriendsTitle}>No friends connected yet</Text>
-                <Text style={styles.emptyFriendsSub}>
-                  Practice calls with co-learners on the Practice tab, send them a friend request, and call each other directly anytime!
+              {/* "Friends" Header with Refresh button */}
+              <View style={styles.onlineFriendsHeaderRow}>
+                <Text style={styles.onlineFriendsTitle}>
+                  Friends ({displayFriends.length})
                 </Text>
                 <TouchableOpacity
-                  onPress={() => setActiveTopTab('practice')}
-                  style={styles.goToPracticeBtn}
+                  onPress={handleRefreshFriends}
+                  style={styles.refreshPillBtn}
+                  activeOpacity={0.7}
                 >
-                  <Text style={styles.goToPracticeBtnText}>Start Speaking Practice</Text>
+                  <Ionicons name="refresh" size={16} color="#059669" style={{ marginRight: 4 }} />
+                  <Text style={styles.refreshPillText}>Refresh</Text>
                 </TouchableOpacity>
               </View>
-            ) : (
-              filteredFriends.map((f) => (
-                <View key={f.id || f.name} style={styles.friendRow}>
-                  <View style={{ position: 'relative' }}>
-                    <Image
-                      source={{
-                        uri: f.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + f.name,
-                      }}
-                      style={styles.friendAvatar}
-                    />
-                    <View style={styles.onlineStatusDot} />
-                  </View>
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <Text style={styles.friendName}>{f.name}</Text>
-                      {f.isPro && <Text style={{ fontSize: 13 }}>👑</Text>}
-                    </View>
-                    <Text style={styles.friendSub}>
-                      {f.country || 'Global'} • {f.level || 'Intermediate'}
-                    </Text>
-                    {pendingFriendRemoval === String(f.id || f._id || f.name || '') ? (
-                      <View style={styles.removeFriendConfirm}>
-                        <Text style={styles.removeFriendConfirmText}>Remove friend?</Text>
-                        <TouchableOpacity
-                          onPress={() => setPendingFriendRemoval(null)}
-                          style={styles.removeFriendCancelBtn}
-                          activeOpacity={0.8}
-                          accessibilityRole="button"
-                          accessibilityLabel="Cancel removing friend"
-                        >
-                          <Text style={styles.removeFriendCancelText}>Cancel</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => {
-                            setPendingFriendRemoval(null);
-                            onRemoveFriend && onRemoveFriend(f);
-                          }}
-                          style={styles.removeFriendConfirmBtn}
-                          activeOpacity={0.8}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Confirm removing ${f.name || 'friend'}`}
-                        >
-                          <Text style={styles.removeFriendConfirmBtnText}>Remove</Text>
-                        </TouchableOpacity>
-                      </View>
-                    ) : (
-                      <TouchableOpacity
-                        onPress={() => confirmRemoveFriend(f)}
-                        style={styles.removeFriendAction}
-                        activeOpacity={0.8}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remove ${f.name || 'friend'} from friends`}
-                      >
-                        <Ionicons name="person-remove-outline" size={13} color="#B91C1C" />
-                        <Text style={styles.removeFriendActionText}>Remove friend</Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                  {/* Actions for Accepted Friend: Chat, Video Call, Voice Call */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <TouchableOpacity
-                      onPress={() => onDirectChat && onDirectChat(f)}
-                      style={styles.directChatBtn}
-                      activeOpacity={0.8}
-                      accessibilityLabel={`Chat with ${f.name}`}
-                    >
-                      <Ionicons name="chatbubble-ellipses" size={14} color="#6366F1" />
-                    </TouchableOpacity>
 
-                    <TouchableOpacity
-                      onPress={() => onDirectVideoCall && onDirectVideoCall(f)}
-                      style={styles.directVideoBtn}
-                      activeOpacity={0.8}
-                      accessibilityLabel={`Video call ${f.name}`}
-                    >
-                      <Ionicons name="videocam" size={14} color="#FFFFFF" />
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      onPress={() => onDirectCall && onDirectCall(f)}
-                      style={styles.directCallBtn}
-                      activeOpacity={0.8}
-                      accessibilityLabel={`Voice call ${f.name}`}
-                    >
-                      <Ionicons name="call" size={13} color="#FFFFFF" style={{ marginRight: 3 }} />
-                      <Text style={styles.directCallBtnText}>Call</Text>
-                    </TouchableOpacity>
-                  </View>
+              {/* Accepted Friends List */}
+              {displayFriends.length === 0 ? (
+                <View style={styles.emptyRequestsContainer}>
+                  <Ionicons name="chatbubbles-outline" size={38} color="#94A3B8" style={{ marginBottom: 6 }} />
+                  <Text style={styles.emptyRequestsTitle}>No accepted friends yet</Text>
+                  <Text style={styles.emptyRequestsSubtitle}>
+                    Practice with learners in the Practice tab and add them to your friends list to connect anytime!
+                  </Text>
                 </View>
-              ))
-            )}
-          </View>
+              ) : (
+                displayFriends.map((f) => {
+                  const friendKey = String(f.id || f._id || f.name || '');
+                  const isRemovingThisFriend = pendingFriendRemoval === friendKey;
+                  const friendName = f.displayName || f.name || 'Friend';
+                  return (
+                    <View key={friendKey || Math.random()} style={styles.onlineFriendRow}>
+                      <View style={styles.friendAvatarWrapper}>
+                        {renderProfileAvatar(f.profilePhotoUrl || f.avatarUrl, friendName, styles.friendAvatarImg, 22)}
+                        {f.isPro && (
+                          <View style={styles.friendProCrown}>
+                            <Text style={{ fontSize: 10 }}>👑</Text>
+                          </View>
+                        )}
+                      </View>
+                      <View style={styles.friendNameCol}>
+                        <Text style={styles.friendNameText}>{friendName}</Text>
+                        <Text style={[styles.friendOnlineSubText, !f.online && { color: '#64748B' }]}>
+                          {f.online ? 'Online · Available to practice' : 'Offline · Chat anytime'}
+                        </Text>
+                      </View>
 
-          {/* Recent Co-Learners Section */}
-          {uniqueRecentCoLearners.length > 0 && (
-            <View style={styles.sectionCard}>
-              <Text style={styles.sectionHeading}>Recent Co-learners</Text>
-              <Text style={styles.sectionSub}>Add people you recently practiced with:</Text>
-              {uniqueRecentCoLearners.map((learner) => {
-                const uid = learner.id || learner._id || learner.name || learner.displayName;
-                const isSent = Boolean(
-                  sentMap[uid] ||
-                  uniqueSentRequests.some((s) => String(s.to?.id) === String(learner.id) || s.to?.name?.toLowerCase() === learner.name?.toLowerCase())
-                );
-                return (
-                  <View key={uid} style={styles.recentLearnerRow}>
-                    <Image
-                      source={{
-                        uri: learner.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(learner.displayName || learner.name),
-                      }}
-                      style={styles.friendAvatar}
-                    />
-                    <View style={{ flex: 1, marginLeft: 12 }}>
-                      <Text style={styles.friendName}>{learner.displayName || learner.name}</Text>
-                      <Text style={styles.friendSub}>{learner.country || 'Global'} • Co-learner</Text>
+                      {isRemovingThisFriend ? (
+                        <View style={styles.removeFriendConfirm}>
+                          <Text style={styles.removeFriendConfirmText}>Remove?</Text>
+                          <TouchableOpacity
+                            onPress={() => setPendingFriendRemoval(null)}
+                            style={styles.removeFriendCancelBtn}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.removeFriendCancelText}>Cancel</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => {
+                              setPendingFriendRemoval(null);
+                              onRemoveFriend && onRemoveFriend(f);
+                            }}
+                            style={styles.removeFriendConfirmBtn}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.removeFriendConfirmBtnText}>Remove</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <View style={styles.friendActionsGroup}>
+                          {/* Chat */}
+                          <TouchableOpacity
+                            onPress={() => onDirectChat && onDirectChat(f)}
+                            style={styles.friendChatBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Chat with ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="chatbubble-ellipses" size={17} color="#6366F1" />
+                          </TouchableOpacity>
+
+                          {/* Direct Voice Call */}
+                          <TouchableOpacity
+                            onPress={() => onDirectCall && onDirectCall(f)}
+                            style={styles.greenOutlineCallBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Call ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="call" size={17} color="#16A34A" />
+                          </TouchableOpacity>
+
+                          {/* Direct Video Call */}
+                          <TouchableOpacity
+                            onPress={() => onDirectVideoCall && onDirectVideoCall(f)}
+                            style={styles.friendVideoCallBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Video call ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="videocam" size={17} color="#7C3AED" />
+                          </TouchableOpacity>
+
+                          {/* Remove Friend */}
+                          <TouchableOpacity
+                            onPress={() => confirmRemoveFriend(f)}
+                            style={styles.friendTrashBtn}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Remove ${f.displayName || f.name}`}
+                          >
+                            <Ionicons name="trash-outline" size={16} color="#94A3B8" />
+                          </TouchableOpacity>
+                        </View>
+                      )}
                     </View>
-                    {renderActionForLearner(learner)}
-                  </View>
-                );
-              })}
+                  );
+                })
+              )}
             </View>
           )}
 
-          {/* Suggested Co-learners when 0 friends */}
-          {uniqueFriends.length === 0 && (allPartners || []).length > 0 && (
-            <View style={styles.sectionCard}>
-              <Text style={styles.sectionHeading}>Suggested Co-learners 🌍</Text>
-              <Text style={styles.sectionSub}>Send a friend request to start practicing together:</Text>
-              {(allPartners || []).slice(0, 5).map((learner) => {
-                const uid = learner.id || learner._id || learner.name || learner.displayName;
-                const isSent = Boolean(
-                  sentMap[uid] ||
-                  uniqueSentRequests.some((s) => String(s.to?.id) === String(learner.id) || s.to?.name?.toLowerCase() === learner.name?.toLowerCase())
-                );
-                return (
-                  <View key={uid} style={styles.recentLearnerRow}>
-                    <Image
-                      source={{
-                        uri: learner.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=' + encodeURIComponent(learner.displayName || learner.name),
-                      }}
-                      style={styles.friendAvatar}
-                    />
+          {/* If on Requests sub-tab */}
+          {friendsSubTab === 'requests' && (
+            <View style={{ marginTop: 12 }}>
+              <Text style={styles.requestsSectionHeader}>Incoming Friend Requests ({uniquePendingRequests.length})</Text>
+              {uniquePendingRequests.length === 0 ? (
+                <View style={styles.emptyRequestsContainer}>
+                  <Ionicons name="mail-unread-outline" size={38} color="#94A3B8" style={{ marginBottom: 6 }} />
+                  <Text style={styles.emptyRequestsTitle}>No friend requests yet</Text>
+                  <Text style={styles.emptyRequestsSubtitle}>
+                    When other learners send you a friend request, they will appear here.
+                  </Text>
+                </View>
+              ) : (
+                uniquePendingRequests.map((req) => (
+                  <View key={req.id || req._id || Math.random()} style={styles.friendReqRow}>
+                    {renderProfileAvatar(
+                      req.from?.avatarUrl || req.from?.profilePhotoUrl,
+                      req.from?.displayName || req.from?.name || 'Friend',
+                      styles.friendAvatarImg,
+                      22
+                    )}
                     <View style={{ flex: 1, marginLeft: 12 }}>
-                      <Text style={styles.friendName}>{learner.displayName || learner.name}</Text>
-                      <Text style={styles.friendSub}>{learner.country || 'Global'} • {learner.level || 'Intermediate'}</Text>
+                      <Text style={styles.friendNameText}>{req.from?.displayName || req.from?.name || 'Co-learner'}</Text>
+                      <Text style={{ fontSize: 12, color: '#64748B' }}>Wants to practice English with you</Text>
                     </View>
-                    {renderActionForLearner(learner)}
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity
+                        onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(req)}
+                        style={styles.acceptReqBtn}
+                      >
+                        <Text style={styles.acceptReqBtnText}>Accept</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => onDeclineFriendRequest && onDeclineFriendRequest(req)}
+                        style={styles.declineReqBtn}
+                      >
+                        <Ionicons name="close" size={16} color="#64748B" />
+                      </TouchableOpacity>
+                    </View>
                   </View>
-                );
-              })}
+                ))
+              )}
+
+              {/* Sent / Outgoing requests if any */}
+              {uniqueSentRequests.length > 0 && (
+                <View style={{ marginTop: 22 }}>
+                  <Text style={styles.requestsSectionHeader}>Sent Requests ({uniqueSentRequests.length})</Text>
+                  {uniqueSentRequests.map((req) => (
+                    <View key={req.id || req._id || Math.random()} style={styles.friendReqRow}>
+                      {renderProfileAvatar(
+                        req.to?.avatarUrl || req.to?.profilePhotoUrl,
+                        req.to?.displayName || req.to?.name || 'Friend',
+                        styles.friendAvatarImg,
+                        22
+                      )}
+                      <View style={{ flex: 1, marginLeft: 12 }}>
+                        <Text style={styles.friendNameText}>{req.to?.displayName || req.to?.name || 'Co-learner'}</Text>
+                        <Text style={{ fontSize: 12, color: '#64748B' }}>Invitation pending</Text>
+                      </View>
+                      <View style={styles.sentPendingBadge}>
+                        <Text style={styles.sentPendingBadgeText}>Pending</Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
           )}
         </ScrollView>
       )}
 
-      {/* ================= TAB 3: PROGRESS VIEW ================= */}
+      {/* ================= TAB 3: PROGRESS VIEW (EXACT MATCH TO SCREENSHOT 5) ================= */}
       {activeTopTab === 'progress' && (
         <ScrollView
           contentContainerStyle={[
@@ -971,7 +1023,6 @@ export default function CallTabScreen({
                 <Text style={styles.progressCardSub}>Practice daily to build fluency and confidence</Text>
               </View>
             </View>
-          </View>
 
           {/* Stats Grid: Calls, Speaking Mins, Co-learner Rating */}
           <View style={styles.statsTwoColRow}>
@@ -979,9 +1030,9 @@ export default function CallTabScreen({
               <Text style={styles.statMiniNum}>
                 {ratingsReceived > 0 && averageRating !== null ? `⭐ ${averageRating.toFixed(1)}` : '—'}
               </Text>
-              <Text style={styles.statMiniLabel}>Co-learner Rating</Text>
-              <Text style={styles.progressCardSub}>
-                {progressStats ? `${ratingsReceived} ratings received` : 'Ratings received'}
+              <Text style={styles.comparisonTextDivider}> | </Text>
+              <Text style={styles.comparisonTextBold}>
+                This week : {effectiveProgressStats?.thisWeekCalls ?? 0} Calls
               </Text>
             </View>
             <View style={[styles.statMiniCard, isCompactWidth && styles.compactStatMiniCard]}>
@@ -1014,18 +1065,32 @@ export default function CallTabScreen({
               </Text>
             )}
           </View>
+
+          {/* Bottom Motivational Banner (Exact match to Screenshot 5) */}
+          <View style={styles.motivationalBanner}>
+            <Text style={styles.motivationalBannerText}>
+              Consistency matters: each call you do this week adds to your growth 🪴
+            </Text>
+          </View>
         </ScrollView>
       )}
 
-      {/* ================= RADAR MATCHING OVERLAY (EXACT MATCH TO IMAGE 4) ================= */}
+      {/* ================= RADAR SEARCHING MODAL OVERLAY ================= */}
       {isMatching && (
         <View style={styles.matchingOverlay}>
-          {/* Header Title & Subtitle */}
           <View style={styles.matchingTopArea}>
             <Text style={styles.matchingTitle}>
-              Finding a <Text style={styles.matchingTitlePurple}>Random</Text> Co-learner For You
+              {matchingStatus === 'connecting' ? (
+                <>Connecting with <Text style={styles.matchingTitlePurple}>Co-learner</Text>…</>
+              ) : (
+                <>Searching for a <Text style={styles.matchingTitlePurple}>Learner</Text>…</>
+              )}
             </Text>
-            <Text style={styles.matchingSubtitle}>Hang on, Good things take time</Text>
+            <Text style={styles.matchingSub}>
+              {matchingStatus === 'connecting'
+                ? 'Match found! Starting your practice voice session now…'
+                : 'Matching you with an active learner for English speaking practice...'}
+            </Text>
           </View>
 
           {/* Radar Circles with User Avatar */}
@@ -1101,15 +1166,14 @@ export default function CallTabScreen({
             </Text>
           </View>
 
-          {/* Cancel Button */}
           <TouchableOpacity
             onPress={onCancelMatch}
-            style={styles.matchingCancelBtn}
+            style={styles.cancelSearchBtn}
             activeOpacity={0.8}
             accessibilityRole="button"
-            accessibilityLabel="Cancel matching"
+            accessibilityLabel="Cancel"
           >
-            <Text style={styles.matchingCancelText}>Cancel</Text>
+            <Text style={styles.cancelSearchBtnText}>Cancel</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -1120,15 +1184,15 @@ export default function CallTabScreen({
 const styles = StyleSheet.create({
   screenContainer: {
     flex: 1,
-    backgroundColor: '#F8F9FE',
+    backgroundColor: '#FAF9FF',
   },
 
-  /* ================= TOP HEADER (IMAGE 5) ================= */
+  /* TOP HEADER */
   topHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     paddingTop: Platform.OS === 'ios' ? 12 : 16,
     paddingBottom: 10,
     backgroundColor: '#FFFFFF',
@@ -1234,21 +1298,20 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   streakFlame: {
-    fontSize: 14,
+    fontSize: 13,
   },
   streakNumber: {
     fontSize: 13,
-    fontWeight: '800',
+    fontWeight: '700',
     color: '#1E293B',
   },
 
-  /* ================= 3 TOP TABS ================= */
+  /* 3 TOP TABS */
   topTabBar: {
     flexDirection: 'row',
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderBottomColor: '#EEF2F6',
-    paddingHorizontal: 10,
+    borderBottomColor: '#F1F5F9',
   },
   wideTabBar: {
     width: '100%',
@@ -1257,51 +1320,65 @@ const styles = StyleSheet.create({
   },
   topTabItem: {
     flex: 1,
+    paddingVertical: 14,
     alignItems: 'center',
-    paddingVertical: 12,
+    justifyContent: 'center',
     position: 'relative',
   },
-  topTabItemActive: {
-    borderBottomWidth: 0,
-  },
+  topTabItemActive: {},
   topTabLabel: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '600',
     color: '#64748B',
   },
   topTabLabelActive: {
-    color: '#6366F1',
-    fontWeight: '800',
+    color: '#4F46E5',
+    fontWeight: '700',
   },
   topTabIndicator: {
     position: 'absolute',
     bottom: 0,
     left: '20%',
     right: '20%',
-    height: 3,
-    backgroundColor: '#6366F1',
-    borderTopLeftRadius: 3,
-    borderTopRightRadius: 3,
+    height: 2.5,
+    backgroundColor: '#4F46E5',
+    borderRadius: 2,
   },
   friendReqDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
     backgroundColor: '#EF4444',
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  friendReqDotText: {
-    color: '#FFFFFF',
-    fontSize: 9,
-    fontWeight: '800',
   },
 
-  /* ================= PRACTICE TAB (IMAGE 5) ================= */
+  /* PRACTICE TAB (SCREENSHOT 3) */
+  practiceSubHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 6,
+  },
+  blockedListLink: {
+    fontSize: 13,
+    color: '#94A3B8',
+    fontWeight: '600',
+  },
   practiceContentScroll: {
-    paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 240,
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 220,
+  },
+  practiceHistoryScroll: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  callerHistoryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
   wideContent: {
     width: '100%',
@@ -1325,44 +1402,103 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 14,
   },
-  guidelineIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
+  callerAvatarWrapper: {
+    position: 'relative',
   },
-  guidelineEmoji: {
-    fontSize: 20,
+  callerAvatarImg: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#EEF2FF',
   },
-  guidelineText: {
+  callerCrownBadge: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+  },
+  callerInfoCol: {
     flex: 1,
-    fontSize: 13.5,
-    fontWeight: '600',
+    marginLeft: 14,
+  },
+  callerName: {
+    fontSize: 15.5,
+    fontWeight: '700',
     color: '#1E293B',
-    lineHeight: 19,
+    marginBottom: 2,
+  },
+  callerDateText: {
+    fontSize: 13,
+    color: '#64748B',
+    lineHeight: 18,
+  },
+  callerDurationText: {
+    fontSize: 12.5,
+    color: '#64748B',
+  },
+  callerActionBox: {
+    marginLeft: 10,
+  },
+  respondBtn: {
+    backgroundColor: '#5B50E6',
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  respondBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  addFriendHistoryBtn: {
+    backgroundColor: '#5B50E6',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  addFriendHistoryBtnSent: {
+    backgroundColor: '#10B981',
+  },
+  addFriendHistoryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  friendBadgeHistory: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  friendBadgeHistoryText: {
+    color: '#166534',
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   guidelineItemTitle: {
     fontWeight: '800',
   },
 
-  /* ================= BOTTOM CARD SHEET (IMAGE 5) ================= */
+  /* BOTTOM SHEET (SCREENSHOT 3) */
   bottomCardSheet: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
     paddingHorizontal: 20,
     paddingTop: 18,
     paddingBottom: Platform.OS === 'ios' ? 24 : 16,
+    elevation: 10,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 12,
-    elevation: 12,
+    shadowOpacity: 0.1,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: -3 },
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
   },
   wideBottomCard: {
     width: '100%',
@@ -1413,6 +1549,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 10,
   },
   bottomCardHeaderActions: {
     flexDirection: 'row',
@@ -1441,14 +1578,14 @@ const styles = StyleSheet.create({
   progressRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 10,
-    gap: 10,
+    marginBottom: 14,
+    gap: 12,
   },
   progressBarTrack: {
     flex: 1,
-    height: 7,
+    height: 8,
     borderRadius: 4,
-    backgroundColor: '#EEF2F6',
+    backgroundColor: '#F1F5F9',
     overflow: 'hidden',
   },
   progressBarFill: {
@@ -1465,198 +1602,248 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#64748B',
   },
+  connectedCallsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 12,
+  },
+  connectedCallsText: {
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '500',
+  },
   tryCallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#6366F1',
-    borderRadius: 26,
+    backgroundColor: '#5B50E6',
     paddingVertical: 14,
-    marginTop: 16,
-    shadowColor: '#6366F1',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
-    elevation: 5,
+    borderRadius: 16,
+    elevation: 3,
+    shadowColor: '#5B50E6',
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  startCallBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#5B50E6',
+    paddingVertical: 14,
+    borderRadius: 16,
+    elevation: 3,
+    shadowColor: '#5B50E6',
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  connectColearnersBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#5B50E6',
+    paddingVertical: 14,
+    borderRadius: 16,
+    elevation: 3,
+    shadowColor: '#5B50E6',
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
   },
   startCallBtnText: {
     color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
+  connectColearnersBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '700',
   },
 
-  /* ================= FRIENDS TAB ================= */
+  /* FRIENDS TAB (SCREENSHOT 4) */
   friendsContentScroll: {
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 12,
     paddingBottom: 40,
   },
-  searchFriendsBar: {
+  friendsSubTabBar: {
     flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 14,
-    gap: 8,
-  },
-  searchFriendInput: {
-    flex: 1,
-    fontSize: 13.5,
-    color: '#0F172A',
-    padding: 0,
-  },
-  sectionCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: '#EEF2F6',
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  sectionHeading: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  sectionSub: {
-    fontSize: 12,
-    color: '#64748B',
-    marginBottom: 10,
-  },
-  proFriendsBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#FFF7F2',
-    borderColor: '#FFD6C4',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 12,
-  },
-  proFriendsBannerTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#FF693D',
-    marginBottom: 2,
-  },
-  proFriendsBannerSub: {
-    fontSize: 11,
-    color: '#64748B',
-    lineHeight: 15,
-  },
-  proFriendsUpgradeBtn: {
-    backgroundColor: '#FF693D',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  proFriendsUpgradeBtnText: {
-    color: '#FFFFFF',
-    fontSize: 11.5,
-    fontWeight: '700',
-  },
-  friendCountBadge: {
-    fontSize: 12,
-    color: '#6366F1',
-    fontWeight: '700',
-  },
-  emptyFriendsBox: {
-    alignItems: 'center',
-    paddingVertical: 24,
-    paddingHorizontal: 12,
-  },
-  emptyFriendsTitle: {
-    fontSize: 14.5,
-    fontWeight: '800',
-    color: '#1E293B',
-    marginBottom: 4,
-  },
-  emptyFriendsSub: {
-    fontSize: 12,
-    color: '#64748B',
-    textAlign: 'center',
-    lineHeight: 18,
-    marginBottom: 14,
-  },
-  goToPracticeBtn: {
-    backgroundColor: '#6366F1',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 18,
-  },
-  goToPracticeBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-  friendRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
   },
-  friendAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+  friendsSubTabItem: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 6,
+    gap: 4,
+  },
+  friendsSubTabItemActive: {
+    borderBottomWidth: 2,
+    borderBottomColor: '#4F46E5',
+  },
+  friendsSubTabLabel: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  friendsSubTabLabelActive: {
+    color: '#4F46E5',
+    fontWeight: '700',
+  },
+  friendReqBadgeCircle: {
+    backgroundColor: '#EF4444',
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  friendReqBadgeCount: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  youSectionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  youAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     backgroundColor: '#E0E7FF',
   },
-  onlineStatusDot: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: '#10B981',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
+  youInfoCol: {
+    flex: 1,
+    marginLeft: 14,
   },
-  friendName: {
-    fontSize: 14,
+  youTitle: {
+    fontSize: 15,
     fontWeight: '700',
-    color: '#0F172A',
+    color: '#1E293B',
   },
-  friendSub: {
-    fontSize: 11.5,
+  youOnlineStatus: {
+    fontSize: 12.5,
     color: '#64748B',
     marginTop: 2,
   },
-  directChatBtn: {
-    padding: 7,
-    borderRadius: 16,
-    backgroundColor: '#EEF2FF',
-    borderWidth: 1,
-    borderColor: '#C7D2FE',
-  },
-  directVideoBtn: {
-    padding: 7,
-    borderRadius: 16,
-    backgroundColor: '#F97316',
-  },
-  directCallBtn: {
+  onlineFriendsHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#10B981',
+    justifyContent: 'space-between',
+    marginTop: 18,
+    marginBottom: 10,
+  },
+  onlineFriendsTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  refreshPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: 16,
   },
-  directCallBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
+  refreshPillText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#059669',
+  },
+  onlineFriendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  friendAvatarWrapper: {
+    position: 'relative',
+  },
+  friendAvatarImg: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#EEF2FF',
+  },
+  friendProCrown: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+  },
+  friendNameCol: {
+    flex: 1,
+    marginLeft: 14,
+  },
+  friendNameText: {
+    fontSize: 15.5,
     fontWeight: '700',
+    color: '#1E293B',
+  },
+  friendOnlineSubText: {
+    fontSize: 11.5,
+    color: '#10B981',
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  friendActionsGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  friendChatBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: '#6366F1',
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  greenOutlineCallBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: '#16A34A',
+    backgroundColor: '#F0FDF4',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  friendVideoCallBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    borderColor: '#7C3AED',
+    backgroundColor: '#F5F3FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  friendTrashBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  requestsSectionHeader: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginBottom: 12,
   },
   removeFriendAction: {
     alignSelf: 'flex-start',
@@ -1717,9 +1904,15 @@ const styles = StyleSheet.create({
   friendReqRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#F1F5F9',
+  },
+  acceptReqBtn: {
+    backgroundColor: '#10B981',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
   },
   acceptBtn: {
     backgroundColor: '#6366F1',
@@ -1833,36 +2026,67 @@ const styles = StyleSheet.create({
   progressLimitBadgeCompact: {
     marginTop: 8,
   },
-  progressLimitText: {
-    color: '#2563EB',
-    fontSize: 11,
+  acceptReqBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  declineReqBtn: {
+    backgroundColor: '#F1F5F9',
+    padding: 6,
+    borderRadius: 8,
+  },
+
+  /* PROGRESS TAB (SCREENSHOT 5) */
+  progressContentScroll: {
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 40,
+  },
+  progressHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  progressHeaderTitle: {
+    fontSize: 16,
     fontWeight: '800',
+    color: '#1E293B',
   },
-  progressMetricBig: {
-    marginTop: 14,
-  },
-  progressMetricBigNum: {
-    fontSize: 26,
-    fontWeight: '900',
+  faqsLink: {
+    fontSize: 13.5,
+    fontWeight: '700',
     color: '#6366F1',
   },
-  progressMetricBigLabel: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  statsTwoColRow: {
-    flexDirection: 'row',
-    gap: 12,
-  },
-  statMiniCard: {
-    flex: 1,
+  progressMainCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
-    alignItems: 'center',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#EEF2F6',
+    borderColor: '#E2E8F0',
+    padding: 18,
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  statsSplitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  statsLeftCol: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  purplePhoneIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   compactStatMiniCard: {
     padding: 12,
@@ -1870,144 +2094,255 @@ const styles = StyleSheet.create({
   statMiniNum: {
     fontSize: 20,
     fontWeight: '900',
-    color: '#0F172A',
+    color: '#1E293B',
+    lineHeight: 26,
   },
-  statMiniLabel: {
-    fontSize: 11.5,
-    color: '#64748B',
-    marginTop: 4,
+  statSubText: {
+    fontSize: 12,
     fontWeight: '600',
+    color: '#64748B',
   },
-  badgesRow: {
+  statMutedText: {
+    fontSize: 10.5,
+    color: '#94A3B8',
+  },
+  statsVerticalDivider: {
+    width: 1,
+    height: 48,
+    backgroundColor: '#E2E8F0',
+    marginHorizontal: 10,
+  },
+  statsRightCol: {
+    flex: 1,
     flexDirection: 'row',
-    justifyContent: 'space-around',
-    marginTop: 14,
-  },
-  badgeItem: {
     alignItems: 'center',
+    paddingLeft: 6,
   },
-  badgeLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#475569',
+  cardHorizontalDivider: {
+    height: 1,
+    backgroundColor: '#F1F5F9',
+    marginVertical: 14,
   },
-
-  /* ================= RADAR MATCHING OVERLAY (IMAGE 4) ================= */
-  matchingOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#F7F6FE',
-    zIndex: 9999,
+  comparisonSubheadingRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: Platform.OS === 'ios' ? 50 : 36,
-    paddingBottom: Platform.OS === 'ios' ? 40 : 28,
-    paddingHorizontal: 24,
+    justifyContent: 'center',
+    marginBottom: 16,
   },
-  matchingTopArea: {
-    alignItems: 'center',
-  },
-  matchingTitle: {
-    fontSize: 22,
+  comparisonTextBold: {
+    fontSize: 13,
     fontWeight: '700',
     color: '#1E293B',
-    textAlign: 'center',
   },
-  matchingTitlePurple: {
-    color: '#6366F1',
-    fontWeight: '900',
-    textDecorationLine: 'underline',
+  comparisonTextDivider: {
+    fontSize: 13,
+    color: '#CBD5E1',
   },
-  matchingSubtitle: {
-    fontSize: 13.5,
-    color: '#64748B',
-    marginTop: 6,
-    textAlign: 'center',
+  weeklyChartContainer: {
+    marginBottom: 14,
   },
-  radarCenterArea: {
-    width: 280,
-    height: 280,
+  chartGridWrapper: {
+    gap: 12,
+  },
+  gridLineRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
+    gap: 8,
   },
-  radarCircleOuter: {
-    position: 'absolute',
-    width: 270,
-    height: 270,
-    borderRadius: 135,
-    backgroundColor: '#E0E7FF',
-    opacity: 0.45,
-  },
-  radarCircleMid: {
-    position: 'absolute',
-    width: 190,
-    height: 190,
-    borderRadius: 95,
-    backgroundColor: '#C7D2FE',
-    opacity: 0.6,
-  },
-  radarCircleInner: {
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    backgroundColor: '#FDE047',
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-    borderWidth: 3,
-    borderColor: '#FFFFFF',
-    elevation: 8,
-  },
-  radarAvatarImg: {
-    width: 104,
-    height: 104,
-    borderRadius: 52,
-  },
-  magnifierIcon: {
-    position: 'absolute',
+  yAxisLabel: {
     width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    fontSize: 11,
+    color: '#94A3B8',
+    textAlign: 'right',
+  },
+  gridDashedLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: '#F1F5F9',
+  },
+  chartPlotArea: {
+    position: 'relative',
+    height: 10,
+  },
+  fridayYellowDot: {
+    position: 'absolute',
+    right: 32,
+    top: -12,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#FACC15',
+  },
+  xAxisRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingLeft: 42,
+    paddingRight: 10,
+    marginTop: 8,
+  },
+  xAxisDayLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#94A3B8',
+  },
+  xAxisDayLabelPurple: {
+    color: '#6366F1',
+  },
+  chartLegendRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F8FAFC',
+    marginTop: 6,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  legendDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+  },
+  legendText: {
+    fontSize: 12,
+    color: '#64748B',
+  },
+  legendTextBold: {
+    fontWeight: '700',
+    color: '#1E293B',
+  },
+  motivationalBanner: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    marginTop: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
   },
-  matchingGreenBanner: {
-    backgroundColor: '#DCFCE7',
-    borderWidth: 1,
-    borderColor: '#86EFAC',
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    width: '100%',
-  },
-  matchingGreenText: {
-    color: '#15803D',
-    fontSize: 12.5,
+  motivationalBannerText: {
+    fontSize: 13,
     fontWeight: '600',
+    color: '#334155',
     textAlign: 'center',
     lineHeight: 18,
   },
-  matchingCancelBtn: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 24,
-    paddingVertical: 12,
-    width: '100%',
+
+  /* RADAR OVERLAY */
+  matchingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(255, 255, 255, 0.95)',
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
+    justifyContent: 'center',
+    padding: 24,
+    zIndex: 999,
   },
-  matchingCancelText: {
+  matchingTopArea: {
+    alignItems: 'center',
+    marginBottom: 40,
+  },
+  matchingTitle: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: '#1E293B',
+    marginBottom: 8,
+  },
+  matchingTitlePurple: {
+    color: '#6366F1',
+  },
+  matchingSub: {
+    fontSize: 13.5,
+    color: '#64748B',
+    textAlign: 'center',
+    lineHeight: 19,
+    maxWidth: 280,
+  },
+  radarContainer: {
+    width: 260,
+    height: 260,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 40,
+  },
+  radarPulseRing: {
+    position: 'absolute',
+    width: 150,
+    height: 150,
+    borderRadius: 75,
+    borderWidth: 2,
+    borderColor: 'rgba(99, 102, 241, 0.3)',
+  },
+  radarCenterAvatar: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: '#EEF2FF',
+    borderWidth: 3,
+    borderColor: '#6366F1',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+    shadowColor: '#6366F1',
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  radarAvatarImg: {
+    width: 74,
+    height: 74,
+    borderRadius: 37,
+  },
+  cancelSearchBtn: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 28,
+    paddingVertical: 12,
+    borderRadius: 24,
+  },
+  cancelSearchBtnText: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#1E293B',
+    color: '#64748B',
+  },
+  emptyRequestsContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 32,
+    paddingHorizontal: 20,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: 10,
+  },
+  emptyRequestsTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#334155',
+    marginBottom: 4,
+  },
+  emptyRequestsSubtitle: {
+    fontSize: 13,
+    color: '#94A3B8',
+    textAlign: 'center',
+    lineHeight: 18,
+    maxWidth: 270,
+  },
+  sentPendingBadge: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+  },
+  sentPendingBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#3B82F6',
   },
 });

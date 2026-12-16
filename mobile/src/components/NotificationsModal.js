@@ -24,6 +24,31 @@ export default function NotificationsModal({
 }) {
   const [activeTab, setActiveTab] = useState('received'); // 'received' | 'sent'
 
+  const renderAvatarContent = (user, userName) => {
+    const rawUri = user?.avatarUrl || user?.profilePhotoUrl || '';
+    if (typeof rawUri === 'string' && rawUri.startsWith('emoji:')) {
+      const parts = rawUri.split(':');
+      const emojiChar = parts[1] || '🙂';
+      const bgColor = parts[2] || '#EEF2FF';
+      return (
+        <View style={[styles.avatarCircle, { backgroundColor: bgColor }]}>
+          <Text style={{ fontSize: 22 }}>{emojiChar}</Text>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.avatarCircle}>
+        {rawUri ? (
+          <Image source={{ uri: rawUri }} style={styles.avatarImage} />
+        ) : (
+          <Text style={styles.avatarText}>
+            {String(userName || 'C').trim().charAt(0).toUpperCase()}
+          </Text>
+        )}
+      </View>
+    );
+  };
+
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
@@ -101,18 +126,7 @@ export default function NotificationsModal({
                   return (
                     <View key={req.id || user.id} style={styles.requestCard}>
                       <View style={styles.userRow}>
-                        <View style={styles.avatarCircle}>
-                          {user.avatarUrl || user.profilePhotoUrl ? (
-                            <Image
-                              source={{ uri: user.avatarUrl || user.profilePhotoUrl }}
-                              style={styles.avatarImage}
-                            />
-                          ) : (
-                            <Text style={styles.avatarText}>
-                              {userName.trim().charAt(0).toUpperCase()}
-                            </Text>
-                          )}
-                        </View>
+                        {renderAvatarContent(user, userName)}
                         <View style={{ flex: 1, marginLeft: 12 }}>
                           <Text style={styles.userName}>{userName}</Text>
                           <Text style={styles.userMeta}>
@@ -177,18 +191,7 @@ export default function NotificationsModal({
                 return (
                   <View key={req.id || user.id} style={styles.requestCard}>
                     <View style={styles.userRow}>
-                      <View style={styles.avatarCircle}>
-                        {user.avatarUrl || user.profilePhotoUrl ? (
-                          <Image
-                            source={{ uri: user.avatarUrl || user.profilePhotoUrl }}
-                            style={styles.avatarImage}
-                          />
-                        ) : (
-                          <Text style={styles.avatarText}>
-                            {userName.trim().charAt(0).toUpperCase()}
-                          </Text>
-                        )}
-                      </View>
+                      {renderAvatarContent(user, userName)}
                       <View style={{ flex: 1, marginLeft: 12 }}>
                         <Text style={styles.userName}>{userName}</Text>
                         <Text style={styles.userMeta}>

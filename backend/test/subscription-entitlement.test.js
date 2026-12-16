@@ -7,6 +7,7 @@ import {
   canStartAudioMatch,
   entitlementPayload,
   activeSubscription,
+  getFreeTrialSecondsRemaining,
   dayKey,
   getConnectedSecondsOnUtcDay,
   getFreeTrialSecondsRemaining,

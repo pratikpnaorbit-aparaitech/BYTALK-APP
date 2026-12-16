@@ -246,7 +246,7 @@ export function getFreeTrialSecondsRemaining(user, now = new Date()) {
  * - Paid subscribers have unlimited/plan-based calling.
  * - Free users get 10 minutes per UTC calendar day.
  */
-export function canUseAudio(user) {
+export function canUseAudio(user, now = new Date()) {
   if (!user) return false;
   const subscription = activeSubscription(user);
   if (subscription.plan.id !== 'free') {
@@ -254,7 +254,7 @@ export function canUseAudio(user) {
     const limit = subscription.plan.limits?.monthlyVoiceMinutes;
     return limit === null || (user.voiceMinutesUsed || 0) < limit;
   }
-  const remainingSeconds = getFreeTrialSecondsRemaining(user);
+  const remainingSeconds = getFreeTrialSecondsRemaining(user, now);
   return remainingSeconds > 0;
 }
 
