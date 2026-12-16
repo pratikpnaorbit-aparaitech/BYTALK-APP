@@ -37,6 +37,7 @@ import CallVideo from './CallVideo';
 import { configureSubscription, purchasePlan, restorePurchases } from './src/subscription';
 import { speakText, speakEnglish, stopSpeech, isSpeaking, LANGUAGE_LOCALES } from './src/utils/speechHelper';
 import ringtoneManager from './src/utils/ringtoneHelper';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import TopBar from './src/components/TopBar';
 import BottomNav from './src/components/BottomNav';
 import HomeScreen from './src/components/HomeScreen';
@@ -1019,6 +1020,7 @@ const Section = ({ title, children }) => (
 
 function App() {
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
+  const safeAreaInsets = useSafeAreaInsets();
   const isShortViewport = viewportHeight < 560;
   const welcomeIllustrationHeight = Math.max(110, Math.min(180, viewportHeight * 0.34));
   const [screen, setScreen] = useState('welcome');
@@ -5870,11 +5872,7 @@ function App() {
 
 
           {screen === 'chat' && (
-            <KeyboardAvoidingView
-              behavior={Platform.OS === 'android' ? 'height' : undefined}
-              keyboardVerticalOffset={Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 0}
-              style={[styles.chatWrapper, { flex: 1 }]}
-            >
+            <View style={[styles.chatWrapper, { flex: 1 }]}>
               {/* Clean White Top Header */}
               <View style={styles.chatHeader}>
                 <TouchableOpacity
@@ -6038,7 +6036,12 @@ function App() {
 
               {/* Bottom Message Input Bar */}
               {hasMessageEntitlement(selected) ? (
-                <View style={styles.chatBottomBar}>
+                <View
+                  style={[
+                    styles.chatBottomBar,
+                    { paddingBottom: Math.max(safeAreaInsets.bottom, Platform.OS === 'ios' ? 24 : 10) },
+                  ]}
+                >
                   {showEmojiPicker ? (
                     <View style={styles.chatEmojiKeyboard}>
                       <View style={styles.chatEmojiKeyboardHeader}>
@@ -6181,7 +6184,12 @@ function App() {
                   </View>
                 </View>
               ) : (
-                <View style={styles.chatLockedBanner}>
+                <View
+                  style={[
+                    styles.chatLockedBanner,
+                    { paddingBottom: Math.max(safeAreaInsets.bottom, Platform.OS === 'ios' ? 12 : 10) },
+                  ]}
+                >
                   <Ionicons name="lock-closed" size={20} color="#7C3AED" />
                   <View style={{ flex: 1, marginHorizontal: 10 }}>
                     <Text style={{ fontSize: 13, fontWeight: '700', color: '#1E293B' }}>Subscription Required</Text>
@@ -6192,7 +6200,7 @@ function App() {
                   </TouchableOpacity>
                 </View>
               )}
-            </KeyboardAvoidingView>
+            </View>
           )}
 
           {screen === 'call-complete' && callCompletion && (
