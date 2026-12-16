@@ -16,6 +16,7 @@ import {
   useWindowDimensions,
   ActivityIndicator,
   KeyboardAvoidingView,
+  findNodeHandle,
   Linking,
   Switch,
   BackHandler,
@@ -1025,6 +1026,48 @@ function App() {
 
   const authFadeAnim = useRef(new Animated.Value(1)).current;
   const authSlideAnim = useRef(new Animated.Value(0)).current;
+  const registrationScrollRef = useRef(null);
+  const registrationFocusedInputRef = useRef(null);
+  const registrationWebFocusedInputRef = useRef(null);
+  const registrationNameInputRef = useRef(null);
+  const registrationEmailInputRef = useRef(null);
+  const registrationPasswordInputRef = useRef(null);
+  const registrationConfirmPasswordInputRef = useRef(null);
+
+  const scrollRegistrationInputIntoView = () => {
+    if (Platform.OS === 'web') {
+      registrationWebFocusedInputRef.current?.scrollIntoView?.({
+        behavior: 'smooth',
+        block: 'center',
+      });
+      return;
+    }
+
+    const inputHandle = findNodeHandle(registrationFocusedInputRef.current);
+    if (inputHandle != null) {
+      registrationScrollRef.current?.scrollResponderScrollNativeHandleToKeyboard?.(inputHandle, 24, true);
+    }
+  };
+
+  const handleRegistrationInputFocus = (field, inputRef, event) => {
+    registrationFocusedInputRef.current = inputRef;
+    registrationWebFocusedInputRef.current = Platform.OS === 'web' ? event?.target : null;
+    setFocusedField(field);
+    requestAnimationFrame(scrollRegistrationInputIntoView);
+  };
+
+  useEffect(() => {
+    if (screen !== 'register') return undefined;
+
+    if (Platform.OS === 'web') {
+      const viewport = typeof window !== 'undefined' ? window.visualViewport : null;
+      viewport?.addEventListener('resize', scrollRegistrationInputIntoView);
+      return () => viewport?.removeEventListener('resize', scrollRegistrationInputIntoView);
+    }
+
+    const keyboardSubscription = Keyboard.addListener('keyboardDidShow', scrollRegistrationInputIntoView);
+    return () => keyboardSubscription.remove();
+  }, [screen]);
 
   useEffect(() => {
     if (screen === 'login' || screen === 'register' || screen === 'welcome') {
@@ -4844,9 +4887,14 @@ function App() {
           {/* SCREEN 3: REGISTRATION SCREEN */}
           {screen === 'register' && (
             <ScrollView
-              contentContainerStyle={styles.authScrollContainer}
+              ref={registrationScrollRef}
+              contentContainerStyle={[
+                styles.authScrollContainer,
+                viewportWidth < 640 && styles.registrationMobileScrollContainer,
+              ]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
+              scrollEventThrottle={16}
             >
               {/* Top Navigation Bar with Back Button and Health status */}
               <View style={styles.authTopNav}>
@@ -4911,13 +4959,18 @@ function App() {
                       color={focusedField === 'regName' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationNameInputRef}
                       value={regName}
                       onChangeText={(val) => {
                         setRegName(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regName')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regName', registrationNameInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="e.g. Alex Smith"
                       placeholderTextColor="#9CA3AF"
                       autoCapitalize="words"
@@ -4941,13 +4994,18 @@ function App() {
                       color={focusedField === 'regEmail' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationEmailInputRef}
                       value={regEmail}
                       onChangeText={(val) => {
                         setRegEmail(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regEmail')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regEmail', registrationEmailInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="name@example.com"
                       placeholderTextColor="#9CA3AF"
                       keyboardType="email-address"
@@ -5017,13 +5075,18 @@ function App() {
                       color={focusedField === 'regPassword' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationPasswordInputRef}
                       value={regPassword}
                       onChangeText={(val) => {
                         setRegPassword(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regPassword')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regPassword', registrationPasswordInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="Min. 8 characters"
                       placeholderTextColor="#9CA3AF"
                       secureTextEntry={!showRegPassword}
@@ -5059,13 +5122,18 @@ function App() {
                       color={focusedField === 'regConfirmPassword' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationConfirmPasswordInputRef}
                       value={regConfirmPassword}
                       onChangeText={(val) => {
                         setRegConfirmPassword(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regConfirmPassword')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regConfirmPassword', registrationConfirmPasswordInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="Re-enter your password"
                       placeholderTextColor="#9CA3AF"
                       secureTextEntry={!showRegConfirmPassword}
@@ -8205,6 +8273,11 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
     backgroundColor: '#F8FAFC',
     justifyContent: 'center',
+  },
+  registrationMobileScrollContainer: {
+    justifyContent: 'flex-start',
+    paddingBottom: 48,
+    ...(Platform.OS === 'web' ? { minHeight: '100dvh' } : {}),
   },
   authCardBox: {
     backgroundColor: '#FFFFFF',
