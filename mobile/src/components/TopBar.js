@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Image, Platform } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Image, Platform, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
 const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=160&q=80';
@@ -16,12 +16,20 @@ export default function TopBar({
   isPro = false,
   notificationCount = 0,
 }) {
+  const { width } = useWindowDimensions();
+  const isResponsiveSection = ['call-tab', 'discover'].includes(currentScreen);
+  const isCompact = isResponsiveSection && width < 360;
+  const isWide = isResponsiveSection && width >= 640;
   const avatarUrl = user?.profilePhotoUrl || DEFAULT_AVATAR;
   const streak = userStats?.streak ?? user?.streak ?? 0;
   const showBackButton = Boolean(onPressBack && currentScreen !== 'home');
 
   return (
-    <View style={styles.topBarContainer}>
+    <View style={[
+      styles.topBarContainer,
+      isCompact && styles.compactTopBar,
+      isWide && styles.wideTopBar,
+    ]}>
       {showBackButton ? (
         <TouchableOpacity
           onPress={onPressBack}
@@ -57,19 +65,19 @@ export default function TopBar({
       {/* Golden "Get Pro" / "PRO" Pill */}
       <TouchableOpacity
         onPress={onPressGetPro}
-        style={[styles.proPill, isPro && styles.proPillActive]}
+        style={[styles.proPill, isPro && styles.proPillActive, isCompact && styles.compactProPill]}
         activeOpacity={0.85}
         accessibilityRole="button"
         accessibilityLabel="Get Pro Subscription"
       >
         <Text style={styles.proCrownEmoji}>👑</Text>
-        <Text style={[styles.proPillText, isPro && styles.proPillTextActive]}>
+        <Text style={[styles.proPillText, isPro && styles.proPillTextActive, isCompact && styles.compactProPillText]}>
           {isPro ? 'PRO Active' : 'Get Pro'}
         </Text>
       </TouchableOpacity>
 
       {/* Right Action Icons: Notification Bell, Leaderboard, and Streak */}
-      <View style={styles.rightGroup}>
+      <View style={[styles.rightGroup, isCompact && styles.compactRightGroup]}>
         {/* Notification Ringing Bell */}
         <TouchableOpacity
           onPress={onPressNotifications}
@@ -130,6 +138,14 @@ const styles = StyleSheet.create({
     paddingTop: Platform.OS === 'ios' ? 8 : 12,
     paddingBottom: 10,
     backgroundColor: '#FAF9FE',
+  },
+  compactTopBar: {
+    paddingHorizontal: 10,
+  },
+  wideTopBar: {
+    width: '100%',
+    maxWidth: 1120,
+    alignSelf: 'center',
   },
   backPillButton: {
     width: 44,
@@ -192,6 +208,12 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 1,
   },
+  compactProPill: {
+    paddingHorizontal: 9,
+  },
+  compactProPillText: {
+    fontSize: 11,
+  },
   proPillActive: {
     backgroundColor: '#F3EEFF',
     borderColor: '#7C5DF9',
@@ -213,6 +235,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  compactRightGroup: {
+    gap: 5,
   },
   iconPillButton: {
     backgroundColor: '#FFFFFF',

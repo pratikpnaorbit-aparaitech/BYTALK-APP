@@ -18,7 +18,8 @@
     },
     "android": {
       "package": "com.bytalk.languageapp",
-      "versionCode": 2,
+      "versionCode": 1,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/logo_icon.png",
         "backgroundColor": "#FFFFFF"

@@ -189,34 +189,34 @@ export function dayKey(date = new Date()) {
 
 export const FREE_TRIAL_VOICE_SECONDS = 600;
 export const FREE_TRIAL_VOICE_MINUTES = 10;
-export const FREE_TRIAL_RESET_DELAY_MS = 24 * 60 * 60 * 1000;
 
 export function resetDailyFreeVoiceIfNeeded(user, now = new Date()) {
   if (!user) return;
 
-  const nowMs = now.getTime();
   const currentDay = dayKey(now);
-  const reachedAtMs = user.freeVoiceLimitReachedAt
-    ? new Date(user.freeVoiceLimitReachedAt).getTime()
-    : NaN;
-
-  if (Number.isFinite(reachedAtMs)) {
-    if (nowMs < reachedAtMs + FREE_TRIAL_RESET_DELAY_MS) return;
+  if (user.freeVoiceDay !== currentDay) {
     user.freeVoiceLimitReachedAt = null;
     user.voiceSecondsUsed = 0;
     user.freeVoiceDay = currentDay;
-    return;
+  } else if (Number(user.voiceSecondsUsed || 0) >= FREE_TRIAL_VOICE_SECONDS && !user.freeVoiceLimitReachedAt) {
+    user.freeVoiceLimitReachedAt = new Date(now);
   }
+}
 
-  if (Number(user.voiceSecondsUsed || 0) >= FREE_TRIAL_VOICE_SECONDS) {
-    user.freeVoiceLimitReachedAt = new Date(nowMs);
-    return;
-  }
+export function getConnectedSecondsOnUtcDay(connectedAt, endedAt, day = dayKey(new Date(endedAt))) {
+  const start = new Date(connectedAt).getTime();
+  const end = new Date(endedAt).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
 
-  if (user.freeVoiceDay !== currentDay) {
-    user.freeVoiceDay = currentDay;
-    user.voiceSecondsUsed = 0;
-  }
+  const dayStart = new Date(`${day}T00:00:00.000Z`).getTime();
+  if (!Number.isFinite(dayStart)) return 0;
+  const dayEnd = dayStart + 24 * 60 * 60 * 1000;
+  return Math.max(0, Math.floor((Math.min(end, dayEnd) - Math.max(start, dayStart)) / 1000));
+}
+
+export function nextUtcDayStart(now = new Date()) {
+  const value = new Date(now);
+  return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate() + 1));
 }
 
 export function isPaidSubscriber(user) {
@@ -244,7 +244,7 @@ export function getFreeTrialSecondsRemaining(user, now = new Date()) {
 /**
  * Normal voice/audio calling:
  * - Paid subscribers have unlimited/plan-based calling.
- * - Free users get 10 minutes, then regain access 24 hours after reaching the limit.
+ * - Free users get 10 minutes per UTC calendar day.
  */
 export function canUseAudio(user, now = new Date()) {
   if (!user) return false;
@@ -284,9 +284,7 @@ export function entitlementPayload(user, now = new Date()) {
       remainingSeconds: isPaid ? null : freeSecondsRemaining,
       remainingMinutes: isPaid ? null : Math.ceil(freeSecondsRemaining / 60),
       isExpired: !isPaid && freeSecondsRemaining <= 0,
-      resetAt: !isPaid && user?.freeVoiceLimitReachedAt
-        ? new Date(new Date(user.freeVoiceLimitReachedAt).getTime() + FREE_TRIAL_RESET_DELAY_MS).toISOString()
-        : null,
+      resetAt: !isPaid ? nextUtcDayStart(now).toISOString() : null,
     },
     usage: {
       month: user?.usageMonth || monthKey(),

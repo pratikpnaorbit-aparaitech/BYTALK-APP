@@ -9,7 +9,8 @@ import {
   activeSubscription,
   getFreeTrialSecondsRemaining,
   dayKey,
-  FREE_TRIAL_RESET_DELAY_MS,
+  getConnectedSecondsOnUtcDay,
+  getFreeTrialSecondsRemaining,
 } from '../src/subscriptions.js';
 
 const today = new Date().toISOString().slice(0, 10);
@@ -141,7 +142,7 @@ test('entitlementPayload reverts to free when revoked or expired', () => {
   assert.equal(canUseVideo(revokedUser), false);
 });
 
-test('free voice usage remains locked for 24 hours after reaching the limit', () => {
+test('free voice usage remains exhausted until the next UTC day', () => {
   const reachedAt = new Date('2026-11-25T10:00:00.000Z');
   const user = {
     subscriptionPlan: 'free',
@@ -150,16 +151,16 @@ test('free voice usage remains locked for 24 hours after reaching the limit', ()
     freeVoiceLimitReachedAt: reachedAt,
     voiceSecondsUsed: 600,
   };
-  const afterTwentyThreeHours = new Date(reachedAt.getTime() + 23 * 60 * 60 * 1000);
+  const sameDay = new Date('2026-11-25T23:59:59.000Z');
 
-  assert.equal(getFreeTrialSecondsRemaining(user, afterTwentyThreeHours), 0);
+  assert.equal(getFreeTrialSecondsRemaining(user, sameDay), 0);
   assert.equal(user.voiceSecondsUsed, 600);
-  assert.equal(entitlementPayload(user, afterTwentyThreeHours).freeTrial.resetAt, '2026-11-26T10:00:00.000Z');
+  assert.equal(entitlementPayload(user, sameDay).freeTrial.resetAt, '2026-11-26T00:00:00.000Z');
 });
 
-test('free voice usage resets exactly 24 hours after the limit is reached', () => {
-  const reachedAt = new Date('2026-11-25T10:00:00.000Z');
-  const resetAt = new Date(reachedAt.getTime() + FREE_TRIAL_RESET_DELAY_MS);
+test('free voice usage resets at UTC midnight after reaching the limit', () => {
+  const reachedAt = new Date('2026-11-25T23:00:00.000Z');
+  const resetAt = new Date('2026-11-26T00:00:00.000Z');
   const user = {
     subscriptionPlan: 'free',
     subscriptionStatus: 'inactive',
@@ -171,6 +172,21 @@ test('free voice usage resets exactly 24 hours after the limit is reached', () =
   assert.equal(getFreeTrialSecondsRemaining(user, resetAt), 600);
   assert.equal(user.voiceSecondsUsed, 0);
   assert.equal(user.freeVoiceLimitReachedAt, null);
+});
+
+test('connected call duration is counted only in the UTC day it overlaps', () => {
+  assert.equal(
+    getConnectedSecondsOnUtcDay('2026-11-25T23:59:50.000Z', '2026-11-26T00:00:15.000Z', '2026-11-25'),
+    10
+  );
+  assert.equal(
+    getConnectedSecondsOnUtcDay('2026-11-25T23:59:50.000Z', '2026-11-26T00:00:15.000Z'),
+    15
+  );
+  assert.equal(
+    getConnectedSecondsOnUtcDay('2026-11-26T00:00:00.000Z', '2026-11-26T00:00:15.000Z'),
+    15
+  );
 });
 
 test('partially used free voice resets on a new UTC day before the limit is reached', () => {

@@ -16,6 +16,7 @@ import {
   useWindowDimensions,
   ActivityIndicator,
   KeyboardAvoidingView,
+  findNodeHandle,
   Linking,
   Switch,
   BackHandler,
@@ -38,6 +39,7 @@ import CallVideo from './CallVideo';
 import { configureSubscription, purchasePlan, restorePurchases } from './src/subscription';
 import { speakText, speakEnglish, stopSpeech, isSpeaking, LANGUAGE_LOCALES } from './src/utils/speechHelper';
 import ringtoneManager from './src/utils/ringtoneHelper';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import TopBar from './src/components/TopBar';
 import BottomNav from './src/components/BottomNav';
 import HomeScreen from './src/components/HomeScreen';
@@ -484,10 +486,23 @@ export async function clearSession() {
 const DEFAULT_API_URL = 'https://bytalk-app.onrender.com';
 
 function getApiUrl() {
-  // 1. Explicit environment variable override
-  if (process.env.EXPO_PUBLIC_API_URL) {
+  // Web builds use the web-specific API URL so a native localhost setting
+  // cannot split browser matching and Socket.IO onto a different backend.
+  if (Platform.OS === 'web') {
+    const webUrl = process.env.VITE_API_URL || process.env.EXPO_PUBLIC_API_URL;
+    if (webUrl) {
+      const configuredUrl = webUrl.replace(/\/+$/, '');
+      const isConfiguredLocalhost = /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
+      const isBrowserLocalhost = typeof window !== 'undefined'
+        && ['localhost', '127.0.0.1'].includes(window.location?.hostname);
+      if (!isConfiguredLocalhost || isBrowserLocalhost) return configuredUrl;
+    }
+  }
+
+  // Native builds use the Expo URL, resolving localhost to the device host.
+  if (Platform.OS !== 'web' && process.env.EXPO_PUBLIC_API_URL) {
     const configuredUrl = process.env.EXPO_PUBLIC_API_URL.replace(/\/+$/, '');
-    const isNativeLocalhost = Platform.OS !== 'web' && /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
+    const isNativeLocalhost = /:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(configuredUrl);
     if (!isNativeLocalhost) return configuredUrl;
     console.warn('[BYTALK] EXPO_PUBLIC_API_URL uses localhost on a native target; resolving the Expo host instead.');
   }
@@ -1150,8 +1165,14 @@ async function request(endpoint, options = {}) {
   return data;
 }
 
-const Txt = ({ children, size = 14, color = navy, bold = false, style = {} }) => (
-  <Text style={{ fontSize: size, color, fontWeight: bold ? '700' : '400', ...style }}>{children}</Text>
+const Txt = ({ children, size = 14, color = navy, bold = false, style = {}, numberOfLines, ellipsizeMode }) => (
+  <Text
+    numberOfLines={numberOfLines}
+    ellipsizeMode={ellipsizeMode}
+    style={{ fontSize: size, color, fontWeight: bold ? '700' : '400', ...style }}
+  >
+    {children}
+  </Text>
 );
 
 const Btn = ({ label, onPress, outline = false, disabled = false, loading = false, style = {} }) => (
@@ -1256,6 +1277,7 @@ const Section = ({ title, children }) => (
 
 function App() {
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
+  const safeAreaInsets = useSafeAreaInsets();
   const isShortViewport = viewportHeight < 560;
   const welcomeIllustrationHeight = Math.max(110, Math.min(180, viewportHeight * 0.34));
   const [screen, setScreen] = useState('welcome');
@@ -1263,6 +1285,48 @@ function App() {
 
   const authFadeAnim = useRef(new Animated.Value(1)).current;
   const authSlideAnim = useRef(new Animated.Value(0)).current;
+  const registrationScrollRef = useRef(null);
+  const registrationFocusedInputRef = useRef(null);
+  const registrationWebFocusedInputRef = useRef(null);
+  const registrationNameInputRef = useRef(null);
+  const registrationEmailInputRef = useRef(null);
+  const registrationPasswordInputRef = useRef(null);
+  const registrationConfirmPasswordInputRef = useRef(null);
+
+  const scrollRegistrationInputIntoView = () => {
+    if (Platform.OS === 'web') {
+      registrationWebFocusedInputRef.current?.scrollIntoView?.({
+        behavior: 'smooth',
+        block: 'center',
+      });
+      return;
+    }
+
+    const inputHandle = findNodeHandle(registrationFocusedInputRef.current);
+    if (inputHandle != null) {
+      registrationScrollRef.current?.scrollResponderScrollNativeHandleToKeyboard?.(inputHandle, 24, true);
+    }
+  };
+
+  const handleRegistrationInputFocus = (field, inputRef, event) => {
+    registrationFocusedInputRef.current = inputRef;
+    registrationWebFocusedInputRef.current = Platform.OS === 'web' ? event?.target : null;
+    setFocusedField(field);
+    requestAnimationFrame(scrollRegistrationInputIntoView);
+  };
+
+  useEffect(() => {
+    if (screen !== 'register') return undefined;
+
+    if (Platform.OS === 'web') {
+      const viewport = typeof window !== 'undefined' ? window.visualViewport : null;
+      viewport?.addEventListener('resize', scrollRegistrationInputIntoView);
+      return () => viewport?.removeEventListener('resize', scrollRegistrationInputIntoView);
+    }
+
+    const keyboardSubscription = Keyboard.addListener('keyboardDidShow', scrollRegistrationInputIntoView);
+    return () => keyboardSubscription.remove();
+  }, [screen]);
 
   useEffect(() => {
     if (screen === 'login' || screen === 'register' || screen === 'welcome') {
@@ -1348,6 +1412,12 @@ function App() {
       const recentIds = recentPartnerHistoryRef.current || [];
       const queryParams = `?exclude=${encodeURIComponent(recentIds.join(','))}&lastCalled=${encodeURIComponent(lastCalledPartnerIdRef.current || '')}`;
       const onlineRes = await request(`practice/random-online${queryParams}`);
+      if (onlineRes?.code === 'subscription_required') {
+        setIsMatchingCall(false);
+        setSubscriptionError(onlineRes.message || 'Your daily free calling time has ended.');
+        await openSubscription();
+        return;
+      }
       if (!onlineRes?.ok || !onlineRes.user || onlineRes.user.id?.startsWith('partner_')) {
         if (matchingTimeoutRef.current) {
           clearTimeout(matchingTimeoutRef.current);
@@ -1364,6 +1434,11 @@ function App() {
       }
 
       const chosenPartner = onlineRes.user;
+      if (!onlineRes.matchToken) {
+        const error = new Error('The random-matching server did not return the required call authorization.');
+        error.code = 'match_authorization_missing';
+        throw error;
+      }
       lastCalledPartnerIdRef.current = chosenPartner.id;
       recentPartnerHistoryRef.current = [
         chosenPartner.id,
@@ -1377,9 +1452,8 @@ function App() {
       setMatchingStatus('connecting');
       setTimeout(() => {
         setIsMatchingCall(false);
-        isMatchingCallRef.current = false;
-        startCall(chosenPartner, 'audio', { isPracticeCall: true });
-      }, 450);
+        startCall(chosenPartner, 'audio', { randomMatchToken: onlineRes.matchToken });
+      }, 500);
     } catch (err) {
       console.warn('[BYTALK matching error]', err);
       if (matchingTimeoutRef.current) {
@@ -1390,8 +1464,10 @@ function App() {
       isMatchingCallRef.current = false;
       setMatchingStatus('searching');
       Alert.alert(
-        'Connection Notice',
-        'Could not search for online co-learners right now. Please check your connection and try again.'
+        err.code === 'match_authorization_missing' ? 'Random Calling Needs a Backend Update' : 'Connection Notice',
+        err.code === 'match_authorization_missing'
+          ? 'The server found a learner but did not authorize the call. Deploy the latest BYTALK backend to the API configured for this app, then reload and try again.'
+          : 'Could not search for online co-learners right now. Please check your connection and try again.'
       );
     }
   };
@@ -1602,7 +1678,7 @@ function App() {
   const [activeCallActivity, setActiveCallActivity] = useState(null);
   const [callActivityPromptIdx, setCallActivityPromptIdx] = useState(0);
   const [usedFreeSeconds, setUsedFreeSeconds] = useState(0);
-  const initialUsedFreeSecondsRef = useRef(0);
+  const [callFreeSecondsRemaining, setCallFreeSecondsRemaining] = useState(null);
   const lastCalledPartnerIdRef = useRef(null);
   const recentPartnerHistoryRef = useRef([]);
   const FREE_TRIAL_TOTAL_SECONDS = 600; // 10 minutes free daily speaking practice
@@ -1753,12 +1829,10 @@ function App() {
       if (current) {
         setSubscription(current);
         if (current.freeTrial?.remainingSeconds !== undefined && current.freeTrial?.remainingSeconds !== null) {
-          const backendUsed = Math.max(0, FREE_TRIAL_TOTAL_SECONDS - Number(current.freeTrial.remainingSeconds));
-          setUsedFreeSeconds((prev) => {
-            const next = Math.max(prev, backendUsed);
-            saveUsedFreeSeconds(next);
-            return next;
-          });
+          const remaining = Math.min(FREE_TRIAL_TOTAL_SECONDS, Math.max(0, Number(current.freeTrial.remainingSeconds) || 0));
+          setUsedFreeSeconds(FREE_TRIAL_TOTAL_SECONDS - remaining);
+        } else if (current.isPaidSubscriber || current.plan?.id !== 'free') {
+          setUsedFreeSeconds(0);
         }
       }
     } catch (error) {
@@ -1810,38 +1884,6 @@ function App() {
     const secs = s % 60;
     return `${String(mins).padStart(2, '0')} : ${String(secs).padStart(2, '0')}`;
   }
-
-  function hasAudioEntitlement() {
-    if (isPaidSubscriber()) return true;
-    return getFreeTrialSecondsRemaining() > 0;
-  }
-
-  const getTodayKey = () => new Date().toISOString().slice(0, 10);
-
-  const loadFreeTrialUsage = async (uid) => {
-    try {
-      const today = getTodayKey();
-      const storedDay = await authStorage.getItem(`bytalk_free_day_${uid || 'guest'}`);
-      if (storedDay !== today) {
-        // New day! Reset to 0 used seconds (fresh 10 minutes free every day)
-        setUsedFreeSeconds(0);
-        await authStorage.setItem(`bytalk_free_day_${uid || 'guest'}`, today);
-        await authStorage.setItem(`bytalk_used_free_seconds_${uid || 'guest'}`, '0');
-        return;
-      }
-      const stored = await authStorage.getItem(`bytalk_used_free_seconds_${uid || 'guest'}`);
-      if (stored !== null && !isNaN(Number(stored))) {
-        setUsedFreeSeconds(Number(stored));
-      }
-    } catch {}
-  };
-
-  const saveUsedFreeSeconds = (seconds) => {
-    setUsedFreeSeconds(seconds);
-    const uid = userId || 'guest';
-    authStorage.setItem(`bytalk_free_day_${uid}`, getTodayKey()).catch(() => {});
-    authStorage.setItem(`bytalk_used_free_seconds_${uid}`, String(seconds)).catch(() => {});
-  };
 
   const checkIsFriend = (targetUser) => {
     if (!targetUser) return false;
@@ -2217,12 +2259,12 @@ function App() {
   };
 
   const handleStartDirectCall = (friend) => {
-    // Requirement: Only users with an active paid subscription can initiate voice calls
     if (!isPaidSubscriber()) {
       Alert.alert(
-        'Subscribe to continue',
-        'An active BYTALK PRO subscription is required to initiate voice calls. Please subscribe to continue.',
+        'Subscription Required',
+        'An active subscription is required to call a specific co-learner.',
         [
+          { text: 'View Plans', onPress: () => openSubscription() },
           { text: 'Cancel', style: 'cancel' },
           { text: 'Subscribe to continue', onPress: () => openSubscription() },
         ]
@@ -2855,7 +2897,7 @@ function App() {
   }
 
   async function startCall(partner, type, options = {}) {
-    console.log('[BYTALK call] button pressed', { partnerId: partner?.id, type, isPractice: options.isPracticeCall });
+    console.log('[BYTALK call] button pressed', { partnerId: partner?.id, type });
     setFriendRequestSentInCall(false);
     setPendingCallFriendRemoval(null);
     ringtoneManager.unlockAudio();
@@ -2863,33 +2905,21 @@ function App() {
       Alert.alert('Sign in required', 'Sign in before starting a private call.');
       return;
     }
-    // Requirement: Only users with an active paid subscription can initiate direct voice and video calls
-    if (!options.isPracticeCall && !isPaidSubscriber()) {
-      Alert.alert(
-        'Subscribe to continue',
-        'An active BYTALK PRO subscription is required to initiate voice and video calls. Please subscribe to continue.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Subscribe to continue', onPress: () => openSubscription() },
-        ]
-      );
-      return;
-    }
-    if (options.isPracticeCall && !isPaidSubscriber() && getFreeTrialSecondsRemaining() <= 0) {
-      setSubscriptionError('Your free audio-call time has ended. Upgrade to keep calling learners.');
+    const isRandomMatch = Boolean(options.randomMatchToken);
+    if (!isRandomMatch && !isPaidSubscriber()) {
+      setSubscriptionError('An active subscription is required to call a specific co-learner.');
       await openSubscription();
       return;
     }
-
-    // Requirement: Allow calls only between accepted friends (unless verified opt-in practice call)
-    if (!options.isPracticeCall) {
-      const isFriend = checkIsFriend(partner);
-      if (!isFriend) {
-        Alert.alert(
-          'Friends Only',
-          'Voice and video calls are allowed only between accepted friends. Please connect as friends first.',
-          [{ text: 'OK' }]
-        );
+    if (isRandomMatch && type !== 'audio') {
+      Alert.alert('Call Unavailable', 'Random matching is currently available for audio calls only.');
+      return;
+    }
+    const isFriend = checkIsFriend(partner);
+    if (!isFriend) {
+      if (type === 'video' && !hasVideoEntitlement()) {
+        setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
+        await openSubscription();
         return;
       }
     }
@@ -2954,13 +2984,12 @@ function App() {
       startAudioRoute(type, speaker);
       setSpeakerEnabled(speaker);
       createCallPeer(null, stream, iceServersRef.current);
-      console.log('[BYTALK call] sending call:invite', { to: partner.id, type, isPractice: options.isPracticeCall });
-      const invitePayload = {
+      console.log('[BYTALK call] sending call:invite', { to: partner.id, type, randomMatch: isRandomMatch });
+      const result = await emitWithAck('call:invite', {
         to: partner.id,
         type,
-        ...(options.isPracticeCall ? { isPracticeCall: true, matchId: options.matchId } : {}),
-      };
-      const result = await emitWithAck('call:invite', invitePayload);
+        ...(isRandomMatch ? { randomMatchToken: options.randomMatchToken } : {}),
+      });
       console.log('[BYTALK call] invite acknowledged', { callId: result.callId });
       if (!peerRef.current || callRef.current?.peer.id !== partner.id || callRef.current?.status === 'Ended') {
         socketRef.current?.emit('call:end', { callId: result.callId });
@@ -3012,7 +3041,10 @@ function App() {
       }
       if (error.code === 'video_plan_required' || error.code === 'subscription_required') {
         setSubscriptionError(error.message);
-        setScreen('premium');
+        await openSubscription();
+      } else if (error.code === 'random_match_expired') {
+        setScreen(activeBottomTab === 'pro' ? 'call-tab' : (activeBottomTab || 'call-tab'));
+        Alert.alert('Match Expired', error.message || 'Find another co-learner and try again.');
       } else if (error.code === 'recipient_subscription_required') {
         setScreen(activeBottomTab === 'pro' ? 'call-tab' : (activeBottomTab || 'call-tab'));
         Alert.alert('Call Unavailable', error.message);
@@ -3361,9 +3393,8 @@ function App() {
           isPracticeCall: isPractice,
           matchId: incoming.matchId,
           restricted: Boolean(incoming.restricted),
-        };
-        callRef.current = incomingCallState;
-        updateCall(incomingCallState);
+          randomMatch: Boolean(incoming.randomMatch),
+        });
         setCallNotice(incoming.restrictionReason || '');
         setScreen('call');
         ringtoneManager.startRinging({ direction: 'incoming' });
@@ -3409,13 +3440,18 @@ function App() {
           setCallNotice((prev) => (prev.includes('mic') ? '' : prev));
         }, 2500);
       });
-      socket.on('call:state', ({ callId, status, connectedAt }) => {
+      socket.on('call:state', ({ callId, status, connectedAt, freeCallEndsAt }) => {
         if (status === 'connected') {
           ringtoneManager.stopRinging();
         }
         if (callRef.current?.id !== callId) return;
         const title = status === 'connected' ? 'Connected' : 'Reconnecting';
-        updateCall((previous) => previous ? { ...previous, status: title, connectedAt: connectedAt || previous.connectedAt || new Date().toISOString() } : previous);
+        updateCall((previous) => previous ? {
+          ...previous,
+          status: title,
+          connectedAt: connectedAt || previous.connectedAt || new Date().toISOString(),
+          freeCallEndsAt: freeCallEndsAt || previous.freeCallEndsAt || null,
+        } : previous);
       });
       socket.on('call:missed', ({ callId, endedAt, durationSeconds }) => {
         ringtoneManager.stopRinging();
@@ -3429,12 +3465,27 @@ function App() {
         console.log('[BYTALK call] call ended', { callId, status, reason });
         ringtoneManager.stopRinging();
         if (callRef.current?.id && callRef.current.id !== callId) return;
-        const message = reason === 'disconnected'
-          ? 'The other user disconnected.'
-          : reason === 'connection-timeout'
-            ? 'The media connection could not be established.'
-            : '';
+        const messages = {
+          disconnected: 'The other user disconnected.',
+          'connection-timeout': 'The media connection could not be established.',
+          free_trial_expired: 'Your daily free calling time is used up.',
+          subscription_required: 'An active subscription is required to call a specific co-learner.',
+          usage_tracking_failed: 'The call ended because free-call usage could not be verified. Please try again.',
+        };
+        const message = messages[reason] || '';
         finishCallLocally(status === 'missed' ? 'Missed' : status === 'rejected' ? 'Rejected' : 'Ended', message, { endedAt, durationSeconds });
+        if (reason === 'free_trial_expired' || reason === 'subscription_required') {
+          Alert.alert(
+            reason === 'free_trial_expired' ? 'Daily Free Calling Limit Reached' : 'Subscription Required',
+            reason === 'free_trial_expired'
+              ? 'Your free random-call allowance is used up for today. It will reset at midnight UTC.'
+              : 'An active subscription is required to call a specific co-learner.',
+            [
+              { text: 'Not now', style: 'cancel' },
+              { text: 'View Plans', onPress: () => openSubscription() },
+            ]
+          );
+        }
       });
       socket.on('practice:matched', ({ matchId, role, partner }) => {
         console.log('[BYTALK socket] practice:matched received', { matchId, role, partner });
@@ -3883,32 +3934,43 @@ function App() {
       return undefined;
     }
     const callStart = call.connectedAt ? Date.parse(call.connectedAt) : Date.now();
-    initialUsedFreeSecondsRef.current = usedFreeSeconds;
     const updateDuration = () => {
       const dur = Math.max(0, Math.floor((Date.now() - callStart) / 1000));
       setCallDuration(dur);
-      if (!isPaidSubscriber()) {
-        const totalUsed = (initialUsedFreeSecondsRef.current || 0) + dur;
-        if (totalUsed >= FREE_TRIAL_TOTAL_SECONDS) {
-          saveUsedFreeSeconds(FREE_TRIAL_TOTAL_SECONDS);
-          endCall();
-          Alert.alert(
-            '10 Minutes Daily Free Trial Ended',
-            'Your daily 10 minutes free trial has ended. Please purchase a subscription to continue speaking practice.',
-            [
-              { text: 'Buy Subscription', onPress: () => openSubscription() },
-              { text: 'Cancel', style: 'cancel' },
-            ]
-          );
-        } else {
-          saveUsedFreeSeconds(totalUsed);
-        }
-      }
     };
     updateDuration();
     const timer = setInterval(updateDuration, 1000);
     return () => clearInterval(timer);
   }, [call?.status, call?.connectedAt]);
+
+  useEffect(() => {
+    if (call?.status !== 'Connected' || !call?.freeCallEndsAt) {
+      setCallFreeSecondsRemaining(null);
+      return undefined;
+    }
+    const deadline = Date.parse(call.freeCallEndsAt);
+    if (!Number.isFinite(deadline)) {
+      setCallFreeSecondsRemaining(null);
+      return undefined;
+    }
+    const updateRemaining = () => {
+      setCallFreeSecondsRemaining(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    };
+    updateRemaining();
+    const timer = setInterval(updateRemaining, 1000);
+    return () => clearInterval(timer);
+  }, [call?.status, call?.freeCallEndsAt]);
+
+  useEffect(() => {
+    const resetAt = Date.parse(subscription?.freeTrial?.resetAt || '');
+    if (!activeAuthToken || !Number.isFinite(resetAt)) return undefined;
+    const timer = setTimeout(() => {
+      loadSubscription().catch((error) => {
+        console.warn('[BYTALK subscription] daily allowance refresh failed', error.message);
+      });
+    }, Math.max(0, resetAt - Date.now() + 250));
+    return () => clearTimeout(timer);
+  }, [activeAuthToken, subscription?.freeTrial?.resetAt]);
 
   // LOGIN HANDLER
   const handleLogin = async () => {
@@ -5013,7 +5075,12 @@ function App() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
-      <View style={styles.webShell}>
+      <View
+        style={[
+          styles.webShell,
+          viewportWidth >= 640 && ['call-tab', 'discover'].includes(screen) && styles.responsiveWideShell,
+        ]}
+      >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={{ flex: 1 }}
@@ -5447,9 +5514,14 @@ function App() {
           {/* SCREEN 3: REGISTRATION SCREEN */}
           {screen === 'register' && (
             <ScrollView
-              contentContainerStyle={styles.authScrollContainer}
+              ref={registrationScrollRef}
+              contentContainerStyle={[
+                styles.authScrollContainer,
+                viewportWidth < 640 && styles.registrationMobileScrollContainer,
+              ]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
+              scrollEventThrottle={16}
             >
               {/* Top Navigation Bar with Back Button and Health status */}
               <View style={styles.authTopNav}>
@@ -5514,13 +5586,18 @@ function App() {
                       color={focusedField === 'regName' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationNameInputRef}
                       value={regName}
                       onChangeText={(val) => {
                         setRegName(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regName')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regName', registrationNameInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="e.g. Alex Smith"
                       placeholderTextColor="#9CA3AF"
                       autoCapitalize="words"
@@ -5544,13 +5621,18 @@ function App() {
                       color={focusedField === 'regEmail' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationEmailInputRef}
                       value={regEmail}
                       onChangeText={(val) => {
                         setRegEmail(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regEmail')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regEmail', registrationEmailInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="name@example.com"
                       placeholderTextColor="#9CA3AF"
                       keyboardType="email-address"
@@ -5620,13 +5702,18 @@ function App() {
                       color={focusedField === 'regPassword' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationPasswordInputRef}
                       value={regPassword}
                       onChangeText={(val) => {
                         setRegPassword(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regPassword')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regPassword', registrationPasswordInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="Min. 8 characters"
                       placeholderTextColor="#9CA3AF"
                       secureTextEntry={!showRegPassword}
@@ -5662,13 +5749,18 @@ function App() {
                       color={focusedField === 'regConfirmPassword' ? COLORS.primary : COLORS.textSecondary}
                     />
                     <TextInput
+                      ref={registrationConfirmPasswordInputRef}
                       value={regConfirmPassword}
                       onChangeText={(val) => {
                         setRegConfirmPassword(val);
                         if (regError) setRegError('');
                       }}
-                      onFocus={() => setFocusedField('regConfirmPassword')}
-                      onBlur={() => setFocusedField('')}
+                      onFocus={(event) => handleRegistrationInputFocus('regConfirmPassword', registrationConfirmPasswordInputRef.current, event)}
+                      onBlur={() => {
+                        setFocusedField('');
+                        registrationFocusedInputRef.current = null;
+                        registrationWebFocusedInputRef.current = null;
+                      }}
                       placeholder="Re-enter your password"
                       placeholderTextColor="#9CA3AF"
                       secureTextEntry={!showRegConfirmPassword}
@@ -5815,27 +5907,34 @@ function App() {
 
           {/* SCREEN 6: DISCOVER PARTNERS */}
           {screen === 'discover' && (
-            <>
-              <Header title="Find your partner" subtitle="Meet people from around the world and practice together." />
-              <View style={styles.searchBar}>
-                <Ionicons name="search" size={19} color={muted} />
-                <TextInput
-                  placeholder="Search by name, country, language..."
-                  placeholderTextColor="#9CA3AF"
-                  value={search}
-                  onChangeText={setSearch}
-                  style={{ flex: 1, padding: 12, color: navy, fontSize: 14 }}
-                />
-              </View>
-              <View style={{ paddingHorizontal: 22, paddingTop: 12 }}>
-                <Btn
-                  label={subscription?.plan?.id === 'plus' || subscription?.plan?.id === 'pro' ? 'Manage BYTALK Premium' : 'Unlock video-call practice'}
-                  outline
-                  onPress={openSubscription}
-                />
+            <View style={{ flex: 1 }}>
+              <View style={[styles.discoverTopSection, viewportWidth >= 640 && styles.discoverWideSection]}>
+                <Header title="Find your partner" subtitle="Meet people from around the world and practice together." />
+                <View style={styles.searchBar}>
+                  <Ionicons name="search" size={19} color={muted} />
+                  <TextInput
+                    placeholder="Search by name, country, language..."
+                    placeholderTextColor="#9CA3AF"
+                    value={search}
+                    onChangeText={setSearch}
+                    style={{ flex: 1, minWidth: 0, padding: 12, color: navy, fontSize: 14 }}
+                  />
+                </View>
+                <View style={{ paddingHorizontal: 22, paddingTop: 12 }}>
+                  <Btn
+                    label={subscription?.plan?.id === 'plus' || subscription?.plan?.id === 'pro' ? 'Manage BYTALK Premium' : 'Unlock video-call practice'}
+                    outline
+                    onPress={openSubscription}
+                  />
+                </View>
               </View>
               <ScrollView
-                contentContainerStyle={{ padding: 22, flexGrow: 1 }}
+                style={{ flex: 1 }}
+                contentContainerStyle={[
+                  styles.discoverScrollContent,
+                  viewportWidth < 360 && styles.discoverCompactScrollContent,
+                  viewportWidth >= 640 && styles.discoverWideSection,
+                ]}
                 refreshControl={
                   <RefreshControl
                     refreshing={discoverRefreshing}
@@ -5895,8 +5994,8 @@ function App() {
                               {renderSafeAvatar(user.avatarUrl || user.profilePhotoUrl, uName, styles.partnerAvatarImage, 20)}
                             </View>
                             <View style={{ flex: 1, marginLeft: 10 }}>
-                              <Txt bold size={14} color={navy}>{uName}</Txt>
-                              <Txt size={11} color={muted}>{user.country ? `${user.country} · ` : ''}{user.level || 'Beginner'}</Txt>
+                              <Txt bold size={14} color={navy} numberOfLines={1}>{uName}</Txt>
+                              <Txt size={11} color={muted} numberOfLines={1}>{user.country ? `${user.country} · ` : ''}{user.level || 'Beginner'}</Txt>
                             </View>
                           </View>
                           <View style={styles.discoverRequestBtns}>
@@ -6072,7 +6171,10 @@ function App() {
                                         <Text style={styles.convNameText} numberOfLines={1}>
                                           {partner.displayName || partner.name}
                                         </Text>
-                                        <Text style={[styles.convTimeText, hasUnread && styles.convTimeTextUnread]}>
+                                        <Text
+                                          style={[styles.convTimeText, hasUnread && styles.convTimeTextUnread]}
+                                          numberOfLines={1}
+                                        >
                                           {timeDisplay}
                                         </Text>
                                       </View>
@@ -6237,7 +6339,7 @@ function App() {
                   );
                 })()}
               </ScrollView>
-            </>
+            </View>
           )}
 
                     {/* SCREEN: UNIFIED CHATS & CALLS HUB (MATCHING USER'S REFERRAL THEME) */}
@@ -6383,7 +6485,7 @@ function App() {
 
 
           {screen === 'chat' && (
-            <View style={styles.chatWrapper}>
+            <View style={[styles.chatWrapper, { flex: 1 }]}>
               {/* Clean White Top Header */}
               <View style={styles.chatHeader}>
                 <TouchableOpacity
@@ -6459,8 +6561,10 @@ function App() {
 
               {/* Chat Scroll Area with Soft Lavender Tint Wallpaper */}
               <ScrollView
+                style={{ flex: 1 }}
                 contentContainerStyle={{ padding: 14, flexGrow: 1, justifyContent: 'flex-end' }}
                 showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
               >
                 {/* Centered Date Pill (Today) */}
                 <View style={styles.chatDatePillRow}>
@@ -6547,7 +6651,12 @@ function App() {
 
               {/* Bottom Message Input Bar */}
               {hasMessageEntitlement(selected) ? (
-                <View style={styles.chatBottomBar}>
+                <View
+                  style={[
+                    styles.chatBottomBar,
+                    { paddingBottom: Math.max(safeAreaInsets.bottom, Platform.OS === 'ios' ? 24 : 10) },
+                  ]}
+                >
                   {showEmojiPicker ? (
                     <View style={styles.chatEmojiKeyboard}>
                       <View style={styles.chatEmojiKeyboardHeader}>
@@ -6690,7 +6799,12 @@ function App() {
                   </View>
                 </View>
               ) : (
-                <View style={styles.chatLockedBanner}>
+                <View
+                  style={[
+                    styles.chatLockedBanner,
+                    { paddingBottom: Math.max(safeAreaInsets.bottom, Platform.OS === 'ios' ? 12 : 10) },
+                  ]}
+                >
                   <Ionicons name="lock-closed" size={20} color="#7C3AED" />
                   <View style={{ flex: 1, marginHorizontal: 10 }}>
                     <Text style={{ fontSize: 13, fontWeight: '700', color: '#1E293B' }}>Subscription Required</Text>
@@ -7078,6 +7192,11 @@ function App() {
                             {formatCallTime(callDuration)}
                           </Text>
                         </View>
+                        {callFreeSecondsRemaining !== null && (
+                          <Text style={styles.videoTopTimerText}>
+                            Free time left {formatCallTime(callFreeSecondsRemaining)}
+                          </Text>
+                        )}
                       </View>
 
                       {renderInCallFriendAction(call.peer, true)}
@@ -7282,6 +7401,11 @@ function App() {
                   <Text style={styles.refTimerText}>
                     {call.status === 'Connected' ? formatCallTimeSpaced(callDuration) : '00 : 00'}
                   </Text>
+                  {callFreeSecondsRemaining !== null && (
+                    <Text style={[styles.refTimerText, { fontSize: 13, marginTop: 2, color: '#166534' }]}>
+                      Free time left {formatCallTime(callFreeSecondsRemaining)}
+                    </Text>
+                  )}
 
                   {/* Action Buttons Row: Mute, Green Speaker, Red End Call */}
                   <View style={styles.refActionBtnRow}>
@@ -7384,7 +7508,9 @@ function App() {
                 <Text style={styles.callRemainingTimeText}>
                   {isPaidSubscriber()
                     ? 'Unlimited PRO minutes for today’s call'
-                    : `${String(Math.max(0, Math.floor((FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds) / 60))).padStart(2, '0')}:${String(Math.max(0, (FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds) % 60)).padStart(2, '0')} minutes remaining for today’s call`}
+                    : callFreeSecondsRemaining !== null
+                      ? `${formatCallTime(callFreeSecondsRemaining)} free calling time left in this call`
+                      : `${formatCallTime(Math.max(0, FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds))} free calling time remaining today`}
                 </Text>
                 <View style={styles.callProgressBarTrack}>
                   <View
@@ -7393,7 +7519,7 @@ function App() {
                       {
                         width: isPaidSubscriber()
                           ? '100%'
-                          : `${Math.round(Math.max(0, 1 - (usedFreeSeconds / FREE_TRIAL_TOTAL_SECONDS)) * 100)}%`,
+                          : `${Math.round(Math.max(0, (callFreeSecondsRemaining ?? (FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds)) / FREE_TRIAL_TOTAL_SECONDS) * 100)}%`,
                       },
                     ]}
                   />
@@ -8351,6 +8477,7 @@ function App() {
               onTabPress={handleBottomTabPress}
               unreadCount={Object.values(unreadByUser).reduce((sum, count) => sum + count, 0)}
               isPro={subscription?.plan?.id === 'pro' || subscription?.plan?.id === 'plus' || subscription?.active === true}
+              responsiveWide={viewportWidth >= 640 && ['call-tab', 'discover'].includes(screen)}
             />
           )}
 
@@ -8626,6 +8753,9 @@ const styles = StyleSheet.create({
         }
       : {}),
   },
+  responsiveWideShell: {
+    maxWidth: 460,
+  },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -8789,6 +8919,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F8FAFC',
     justifyContent: 'center',
   },
+  registrationMobileScrollContainer: {
+    justifyContent: 'flex-start',
+    paddingBottom: 48,
+    ...(Platform.OS === 'web' ? { minHeight: '100dvh' } : {}),
+  },
   authCardBox: {
     backgroundColor: '#FFFFFF',
     borderRadius: 24,
@@ -8949,6 +9084,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 1,
     borderColor: border,
+  },
+  discoverTopSection: {
+    width: '100%',
+  },
+  discoverWideSection: {
+    width: '100%',
+    maxWidth: 1080,
+    alignSelf: 'center',
+  },
+  discoverScrollContent: {
+    width: '100%',
+    maxWidth: 1080,
+    alignSelf: 'center',
+    padding: 22,
+    flexGrow: 1,
+  },
+  discoverCompactScrollContent: {
+    padding: 14,
   },
   partnerCard: {
     paddingVertical: 16,
@@ -12899,7 +13052,7 @@ const styles = StyleSheet.create({
   },
   convListCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: '#ECEEF5',
     overflow: 'hidden',
@@ -13024,6 +13177,7 @@ const styles = StyleSheet.create({
   },
   convDetailsCol: {
     flex: 1,
+    minWidth: 0,
   },
   convTopLine: {
     flexDirection: 'row',
@@ -13039,6 +13193,8 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   convTimeText: {
+    maxWidth: 72,
+    flexShrink: 0,
     fontSize: 11.5,
     color: '#94A3B8',
   },

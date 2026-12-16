@@ -1,13 +1,19 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Platform } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function BottomNav({
   activeTab,
   onTabPress,
   unreadCount = 0,
   isPro = false,
+  responsiveWide = false,
 }) {
+  const insets = useSafeAreaInsets();
+  const bottomPadding = Platform.OS === 'android'
+    ? Math.max(6, insets.bottom)
+    : Platform.OS === 'ios' ? 20 : 6;
   const tabs = [
     { id: 'home', label: 'Home', icon: 'home-outline', iconActive: 'home' },
     { id: 'learn', label: 'Learn', icon: 'book-outline', iconActive: 'book' },
@@ -17,7 +23,13 @@ export default function BottomNav({
   ];
 
   return (
-    <View style={styles.navContainer}>
+    <View
+      style={[
+        styles.navContainer,
+        { paddingBottom: bottomPadding },
+        responsiveWide && styles.wideNavContainer,
+      ]}
+    >
       {tabs.map((tab) => {
         const isActive = activeTab === tab.id
           || (tab.id === 'home' && ['home'].includes(activeTab))
@@ -97,12 +109,16 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#ECEEF5',
     paddingTop: 6,
-    paddingBottom: Platform.OS === 'ios' ? 20 : 6,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -3 },
     shadowOpacity: 0.04,
     shadowRadius: 8,
     elevation: 8,
+  },
+  wideNavContainer: {
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
   },
   tabItem: {
     flex: 1,

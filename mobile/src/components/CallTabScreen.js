@@ -67,8 +67,11 @@ export default function CallTabScreen({
   const [friendsSubTab, setFriendsSubTab] = useState('friends'); // 'friends' | 'requests'
   const [isUserOnline, setIsUserOnline] = useState(true);
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
-  const isWideLayout = viewportWidth >= 768;
+  const isWideLayout = viewportWidth >= 640;
+  const isCompactWidth = viewportWidth < 360;
   const isCompactHeight = viewportHeight < 600;
+  const radarSize = Math.max(0, Math.min(280, viewportWidth - 48));
+  const radarScale = radarSize / 280;
   const [friendsRefreshing, setFriendsRefreshing] = useState(false);
   const [pendingFriendRemoval, setPendingFriendRemoval] = useState(null);
   const [bottomCardMinimized, setBottomCardMinimized] = useState(false);
@@ -228,11 +231,6 @@ export default function CallTabScreen({
   }, [isMatching]);
 
   const handleStartTalk = () => {
-    if (isMatching) return;
-    if (!isSubscribed && freeTrialSecondsRemaining <= 0) {
-      if (onPressUpgrade) onPressUpgrade();
-      return;
-    }
     if (onStartRandomMatch) {
       onStartRandomMatch();
     }
@@ -963,16 +961,20 @@ export default function CallTabScreen({
           contentContainerStyle={[
             styles.progressContentScroll,
             isWideLayout && styles.wideContent,
+            isCompactWidth && styles.compactProgressContent,
           ]}
           showsVerticalScrollIndicator
           persistentScrollbar
         >
           {/* Daily 10 Min Free Practice Status Card */}
-          <View style={styles.progressStatCard}>
-            <View style={styles.progressStatHeader}>
-              <View>
-                <Text style={styles.progressCardTitle}>Daily Free Speaking Time</Text>
+          <View style={[styles.progressStatCard, isCompactWidth && styles.compactProgressStatCard]}>
+            <View style={[styles.progressStatHeader, isCompactWidth && styles.progressStatHeaderCompact]}>
+              <View style={styles.progressStatHeaderCopy}>
+                <Text style={[styles.progressCardTitle, isCompactWidth && styles.compactProgressCardTitle]}>Daily Free Speaking Time</Text>
                 <Text style={styles.progressCardSub}>After reaching the limit, free calls unlock 24 hours later.</Text>
+              </View>
+              <View style={[styles.progressLimitBadge, isCompactWidth && styles.progressLimitBadgeCompact]}>
+                <Text style={styles.progressLimitText}>10 Min Daily</Text>
               </View>
             </View>
 
@@ -1012,136 +1014,28 @@ export default function CallTabScreen({
             )}
           </View>
 
-          {/* Header Row: Your Weekly Call Activity | FAQs */}
-          <View style={styles.progressHeaderRow}>
-            <Text style={styles.progressHeaderTitle}>Your Weekly Call Activity</Text>
-            <TouchableOpacity
-              onPress={() =>
-                Alert.alert(
-                  'Weekly Activity FAQs',
-                  'Every connected practice call counts towards your weekly activity. Maintain consistent speaking practice to boost fluency!'
-                )
-              }
-              activeOpacity={0.7}
-            >
-              <Text style={styles.faqsLink}>FAQs</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Main Card (Exact match to Screenshot 5) */}
-          <View style={styles.progressMainCard}>
-            {/* Split Row: 📞 9 Practice Calls | ⭐ 4.2 Call Rating */}
-            <View style={styles.statsSplitRow}>
-              {/* Left Column: Practice Calls (Last 30 days) */}
-              <View style={styles.statsLeftCol}>
-                <View style={styles.purplePhoneIconBox}>
-                  <Ionicons name="call" size={24} color="#6366F1" />
-                </View>
-                <View style={{ marginLeft: 10 }}>
-                  <Text style={styles.bigStatNumber}>
-                    {effectiveProgressStats?.totalCallsLast30Days ?? completedCallsCount ?? 0}
-                  </Text>
-                  <Text style={styles.statSubText}>Practice Calls</Text>
-                  <Text style={styles.statMutedText}>(Last 30 days)</Text>
-                </View>
-              </View>
-
-              {/* Vertical Divider */}
-              <View style={styles.statsVerticalDivider} />
-
-              {/* Right Column: Call Rating */}
-              <View style={styles.statsRightCol}>
-                <Ionicons name="star" size={28} color="#F59E0B" />
-                <View style={{ marginLeft: 10 }}>
-                  <Text style={styles.bigStatNumber}>
-                    {averageRating !== null
-                      ? averageRating.toFixed(1)
-                      : Number(effectiveProgressStats?.callRating || 0).toFixed(1)}
-                  </Text>
-                  <Text style={styles.statSubText}>Call Rating</Text>
-                </View>
+          {/* Daily Streak Card */}
+          <View style={[styles.progressStatCard, isCompactWidth && styles.compactProgressStatCard]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Text style={{ fontSize: 34 }}>🔥</Text>
+              <View style={styles.progressStreakCopy}>
+                <Text style={styles.progressCardTitle}>{streakCount} Days Streak</Text>
+                <Text style={styles.progressCardSub}>Practice daily to build fluency and confidence</Text>
               </View>
             </View>
 
-            {/* Divider Line */}
-            <View style={styles.cardHorizontalDivider} />
-
-            {/* Comparison Subheading: Last week Calls | This week Calls */}
-            <View style={styles.comparisonSubheadingRow}>
-              <Text style={styles.comparisonTextBold}>
-                Last week : {effectiveProgressStats?.lastWeekCalls ?? 0} Calls
+          {/* Stats Grid: Calls, Speaking Mins, Co-learner Rating */}
+          <View style={styles.statsTwoColRow}>
+            <View style={[styles.statMiniCard, isCompactWidth && styles.compactStatMiniCard]}>
+              <Text style={styles.statMiniNum}>
+                {ratingsReceived > 0 && averageRating !== null ? `⭐ ${averageRating.toFixed(1)}` : '—'}
               </Text>
               <Text style={styles.comparisonTextDivider}> | </Text>
               <Text style={styles.comparisonTextBold}>
                 This week : {effectiveProgressStats?.thisWeekCalls ?? 0} Calls
               </Text>
             </View>
-
-            {/* Weekly Activity Chart */}
-            <View style={styles.weeklyChartContainer}>
-              {/* Y-axis Labels & Grid Lines: 30m, 22m, 15m, 7m, 0m */}
-              <View style={styles.chartGridWrapper}>
-                {['30m', '22m', '15m', '7m', '0m'].map((label) => (
-                  <View key={label} style={styles.gridLineRow}>
-                    <Text style={styles.yAxisLabel}>{label}</Text>
-                    <View style={styles.gridDashedLine} />
-                  </View>
-                ))}
-              </View>
-
-              {/* Chart Points Plot Area */}
-              <View style={styles.chartPlotArea}>
-                {(effectiveProgressStats?.weeklyActivity || []).some((d) => Number(d.minutes) > 0) && (
-                  <View style={styles.fridayYellowDot} />
-                )}
-              </View>
-
-              {/* X-axis Day Labels: SAT SUN MON TUE WED THU FRI */}
-              <View style={styles.xAxisRow}>
-                {['SAT', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI'].map((day, idx) => (
-                  <Text
-                    key={day}
-                    style={[
-                      styles.xAxisDayLabel,
-                      idx === 0 && styles.xAxisDayLabelPurple,
-                    ]}
-                  >
-                    {day}
-                  </Text>
-                ))}
-              </View>
-            </View>
-
-            {/* Chart Legend Row */}
-            <View style={styles.chartLegendRow}>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: '#FACC15' }]} />
-                <Text style={styles.legendText}>
-                  Last week : <Text style={styles.legendTextBold}>{effectiveProgressStats?.lastWeekMinutes || '00m'}</Text>
-                </Text>
-              </View>
-
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: '#6366F1' }]} />
-                <Text style={styles.legendText}>
-                  This week : <Text style={styles.legendTextBold}>{effectiveProgressStats?.thisWeekMinutes || '-- --'}</Text>
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          {/* Stats Grid: Calls, Speaking Mins, Co-learner Rating */}
-          <View style={styles.statsTwoColRow}>
-            <View style={styles.statMiniCard}>
-              <Text style={styles.statMiniNum}>
-                {ratingsReceived > 0 && averageRating !== null ? `⭐ ${averageRating.toFixed(1)}` : '—'}
-              </Text>
-              <Text style={styles.statMiniLabel}>Co-learner Rating</Text>
-              <Text style={styles.progressCardSub}>
-                {progressStats ? `${ratingsReceived} ratings received` : 'Ratings received'}
-              </Text>
-            </View>
-            <View style={styles.statMiniCard}>
+            <View style={[styles.statMiniCard, isCompactWidth && styles.compactStatMiniCard]}>
               <Text style={styles.statMiniNum}>{completedCallsCount ?? '—'}</Text>
               <Text style={styles.statMiniLabel}>Calls Completed</Text>
             </View>
@@ -1152,7 +1046,7 @@ export default function CallTabScreen({
             </Text>
           ) : null}
 
-          <View style={styles.progressStatCard}>
+          <View style={[styles.progressStatCard, isCompactWidth && styles.compactProgressStatCard]}>
             <Text style={styles.progressCardTitle}>Co-learner Badges Earned</Text>
             {earnedBadges.length > 0 ? (
               <View style={styles.badgesRow}>
@@ -1199,13 +1093,77 @@ export default function CallTabScreen({
             </Text>
           </View>
 
-          <View style={[styles.radarContainer, { transform: [{ scale: radarScale }], marginBottom: isCompactHeight ? 20 : 40 }]}>
-            {renderRadarRing(pulseAnim1, 150)}
-            {renderRadarRing(pulseAnim2, 200)}
-            {renderRadarRing(pulseAnim3, 250)}
-            <View style={styles.radarCenterAvatar}>
-              {renderProfileAvatar(userAvatar, userName, styles.radarAvatarImg, 32)}
+          {/* Radar Circles with User Avatar */}
+          <View style={[styles.radarCenterArea, { width: radarSize, height: radarSize }]}>
+            {/* Outer Ripple Circle 3 */}
+            <Animated.View
+              style={[
+                styles.radarCircleOuter,
+                {
+                  width: radarSize * (270 / 280),
+                  height: radarSize * (270 / 280),
+                  borderRadius: radarSize * (135 / 280),
+                },
+                { transform: [{ scale: pulseAnim3 }] },
+              ]}
+            />
+            {/* Middle Ripple Circle 2 */}
+            <Animated.View
+              style={[
+                styles.radarCircleMid,
+                {
+                  width: radarSize * (190 / 280),
+                  height: radarSize * (190 / 280),
+                  borderRadius: radarSize * (95 / 280),
+                },
+                { transform: [{ scale: pulseAnim2 }] },
+              ]}
+            />
+            {/* Inner Circle 1 */}
+            <Animated.View
+              style={[
+                styles.radarCircleInner,
+                {
+                  width: radarSize * (110 / 280),
+                  height: radarSize * (110 / 280),
+                  borderRadius: radarSize * (55 / 280),
+                },
+                { transform: [{ scale: pulseAnim1 }] },
+              ]}
+            >
+              <Image
+                source={{ uri: userAvatar }}
+                style={[
+                  styles.radarAvatarImg,
+                  {
+                    width: radarSize * (104 / 280),
+                    height: radarSize * (104 / 280),
+                    borderRadius: radarSize * (52 / 280),
+                  },
+                ]}
+              />
+            </Animated.View>
+
+            {/* Orbiting Magnifying Glasses */}
+            <View style={[styles.magnifierIcon, { top: 20 * radarScale, right: 70 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
             </View>
+            <View style={[styles.magnifierIcon, { bottom: 60 * radarScale, left: 45 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
+            </View>
+            <View style={[styles.magnifierIcon, { top: 120 * radarScale, right: 30 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
+            </View>
+            <View style={[styles.magnifierIcon, { bottom: 30 * radarScale, right: 80 * radarScale }]}>
+              <Ionicons name="search" size={Math.round(20 * radarScale)} color="#1E293B" />
+            </View>
+          </View>
+
+          {/* App Rating Callout Banner (Light Green Box) */}
+          <View style={styles.matchingGreenBanner}>
+            <Text style={styles.matchingGreenText}>
+              BYTALK App is the highest rated app on playstore for English speaking. 🤩
+            </Text>
           </View>
 
           <TouchableOpacity
@@ -1599,6 +1557,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   freeCallingTitle: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: 8,
     fontSize: 14,
     fontWeight: '700',
     color: '#1E293B',
@@ -1998,6 +1959,16 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '700',
   },
+
+  /* ================= PROGRESS TAB ================= */
+  progressContentScroll: {
+    padding: 16,
+    paddingBottom: 40,
+    gap: 14,
+  },
+  compactProgressContent: {
+    paddingHorizontal: 12,
+  },
   progressStatCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
@@ -2005,10 +1976,29 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#EEF2F6',
   },
+  compactProgressStatCard: {
+    padding: 14,
+  },
   progressStatHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
+  },
+  progressStatHeaderCompact: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+  },
+  progressStatHeaderCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  compactProgressCardTitle: {
+    fontSize: 14,
+  },
+  progressStreakCopy: {
+    flex: 1,
+    minWidth: 0,
   },
   progressCardTitle: {
     fontSize: 15,
@@ -2019,6 +2009,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748B',
     marginTop: 2,
+    flexShrink: 1,
   },
   progressDataError: {
     color: '#B91C1C',
@@ -2030,6 +2021,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 8,
+    flexShrink: 0,
+  },
+  progressLimitBadgeCompact: {
+    marginTop: 8,
   },
   acceptReqBtnText: {
     color: '#FFFFFF',
@@ -2093,8 +2088,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bigStatNumber: {
-    fontSize: 22,
+  compactStatMiniCard: {
+    padding: 12,
+  },
+  statMiniNum: {
+    fontSize: 20,
     fontWeight: '900',
     color: '#1E293B',
     lineHeight: 26,
