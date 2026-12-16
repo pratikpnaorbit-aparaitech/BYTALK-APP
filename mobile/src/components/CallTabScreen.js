@@ -99,12 +99,12 @@ export default function CallTabScreen({
             Animated.timing(anim, {
               toValue: 1.25,
               duration: 1400,
-              useNativeDriver: true,
+              useNativeDriver: Platform.OS !== 'web',
             }),
             Animated.timing(anim, {
               toValue: 1,
               duration: 1400,
-              useNativeDriver: true,
+              useNativeDriver: Platform.OS !== 'web',
             }),
           ])
         );
