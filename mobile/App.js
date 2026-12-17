@@ -23,6 +23,7 @@ import {
   Modal,
   Animated,
   Keyboard,
+  AppState,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -155,7 +156,7 @@ try {
 const SESSION_TOKEN_KEY = 'bytalk_session_token';
 const SESSION_USER_KEY = 'bytalk_session_user';
 const SESSION_EXPIRES_KEY = 'bytalk_session_expires_at';
-const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000; // 300 minutes
 const AI_FREE_MESSAGE_LIMIT = 5;
 const AI_FREE_CREDITS_KEY_PREFIX = 'bytalk_ai_free_credits_';
 const TERMS_URL = process.env.EXPO_PUBLIC_TERMS_URL || '';
@@ -197,6 +198,82 @@ export const authStorage = {
 };
 
 let activeAuthToken = null;
+let activeSessionExpiresAt = null;
+let sessionExpiredCallback = null;
+
+export function registerSessionExpiredHandler(handler) {
+  sessionExpiredCallback = typeof handler === 'function' ? handler : null;
+  return () => {
+    if (sessionExpiredCallback === handler) {
+      sessionExpiredCallback = null;
+    }
+  };
+}
+
+function notifySessionExpired(message) {
+  if (sessionExpiredCallback) {
+    sessionExpiredCallback(message);
+  }
+}
+
+function decodeBase64UrlUtf8(input) {
+  if (!input || typeof input !== 'string') return '';
+  let base64 = input.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4) base64 += '=';
+  if (typeof atob === 'function') {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    if (typeof TextDecoder === 'function') {
+      return new TextDecoder().decode(bytes);
+    }
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += String.fromCharCode(bytes[i]);
+    }
+    return out;
+  }
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+  let output = '';
+  let i = 0;
+  while (i < base64.length) {
+    const enc1 = chars.indexOf(base64.charAt(i++));
+    const enc2 = chars.indexOf(base64.charAt(i++));
+    const enc3 = chars.indexOf(base64.charAt(i++));
+    const enc4 = chars.indexOf(base64.charAt(i++));
+    const chr1 = (enc1 << 2) | (enc2 >> 4);
+    const chr2 = ((enc2 & 15) << 4) | (enc3 >> 2);
+    const chr3 = ((enc3 & 3) << 6) | enc4;
+    output += String.fromCharCode(chr1);
+    if (enc3 !== 64 && enc3 !== -1) output += String.fromCharCode(chr2);
+    if (enc4 !== 64 && enc4 !== -1) output += String.fromCharCode(chr3);
+  }
+  return output;
+}
+
+export function decodeJwtExpiryMs(token) {
+  try {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(decodeBase64UrlUtf8(parts[1]));
+    const expSeconds = Number(payload?.exp);
+    return Number.isFinite(expSeconds) && expSeconds > 0 ? expSeconds * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveEffectiveExpiryMs(token, storedExpiry) {
+  const candidates = [];
+  const parsedStored = Number(storedExpiry);
+  if (Number.isFinite(parsedStored) && parsedStored > 0) candidates.push(parsedStored);
+  const jwtExpiry = decodeJwtExpiryMs(token);
+  if (Number.isFinite(jwtExpiry) && jwtExpiry > 0) candidates.push(jwtExpiry);
+  return candidates.length > 0 ? Math.min(...candidates) : null;
+}
 
 export function getAuthToken() {
   return activeAuthToken;
@@ -206,24 +283,41 @@ export function setAuthToken(token) {
   activeAuthToken = token;
 }
 
+export function getSessionExpiresAt() {
+  return activeSessionExpiresAt;
+}
+
+export function setSessionExpiresAtValue(expiresAt) {
+  activeSessionExpiresAt = Number.isFinite(Number(expiresAt)) ? Number(expiresAt) : null;
+}
+
 export async function saveSession(authResponse, fallbackName = '') {
   if (!authResponse?.token) {
     throw new Error('Authentication token was not returned by the server.');
   }
   const token = authResponse.token;
   const user = authResponse.user || { name: fallbackName };
-  const expiresAt = Date.now() + FIFTEEN_DAYS_MS;
+  const maxExpiresAt = Date.now() + FIVE_HOURS_MS;
+  const serverExpiresAt = Number(authResponse.expiresAt);
+  const jwtExpiresAt = decodeJwtExpiryMs(token);
+  const candidates = [maxExpiresAt];
+  if (Number.isFinite(serverExpiresAt) && serverExpiresAt > Date.now()) candidates.push(serverExpiresAt);
+  if (Number.isFinite(jwtExpiresAt) && jwtExpiresAt > Date.now()) candidates.push(jwtExpiresAt);
+  const expiresAt = Math.min(...candidates);
 
   setAuthToken(token);
+  setSessionExpiresAtValue(expiresAt);
   await Promise.all([
     authStorage.setItem(SESSION_TOKEN_KEY, token),
     authStorage.setItem(SESSION_USER_KEY, JSON.stringify(user)),
     authStorage.setItem(SESSION_EXPIRES_KEY, String(expiresAt)),
   ]);
+  return expiresAt;
 }
 
 export async function clearSession() {
   setAuthToken(null);
+  setSessionExpiresAtValue(null);
   await Promise.all([
     authStorage.removeItem(SESSION_TOKEN_KEY).catch(() => {}),
     authStorage.removeItem(SESSION_USER_KEY).catch(() => {}),
@@ -841,13 +935,35 @@ function createNetworkError(cause) {
   return error;
 }
 
+const PUBLIC_API_ENDPOINTS = new Set([
+  'login',
+  'register',
+  'health',
+  'subscription/plans',
+  'subscription/razorpay/config',
+  'home-content',
+]);
+
 async function request(endpoint, options = {}) {
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {}),
   };
+  const isPublicEndpoint = PUBLIC_API_ENDPOINTS.has(String(endpoint || '').split('?')[0]);
   const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
-  if (token) {
+  if (token && !isPublicEndpoint) {
+    const storedExpiry = activeSessionExpiresAt ?? await authStorage.getItem(SESSION_EXPIRES_KEY);
+    const effectiveExpiry = resolveEffectiveExpiryMs(token, storedExpiry);
+    if (!Number.isFinite(effectiveExpiry) || Date.now() >= effectiveExpiry) {
+      await clearSession();
+      const expiryMessage = 'Your 5-hour session has expired. Please sign in again.';
+      notifySessionExpired(expiryMessage);
+      const expiredErr = new Error(expiryMessage);
+      expiredErr.status = 401;
+      throw expiredErr;
+    }
+    headers['Authorization'] = `Bearer ${token}`;
+  } else if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
@@ -891,8 +1007,12 @@ async function request(endpoint, options = {}) {
   }
 
   // Handle session revocation or expiry from server
-  if (response.status === 401 && activeAuthToken && endpoint !== 'login' && endpoint !== 'register') {
+  if (response.status === 401 && !isPublicEndpoint) {
+    const hadSession = Boolean(activeAuthToken || token);
     await clearSession();
+    if (hadSession && endpoint !== 'auth/me') {
+      notifySessionExpired(data?.error || 'Your session has expired. Please sign in again.');
+    }
   }
 
   if (!response.ok) {
@@ -1275,6 +1395,10 @@ function App() {
   const [backendUp, setBackendUp] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sessionVersion, setSessionVersion] = useState(0);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState(null);
+  const sessionExpiresAtRef = useRef(null);
+  const expiringSessionRef = useRef(false);
+  sessionExpiresAtRef.current = sessionExpiresAt;
   const [messageLoading, setMessageLoading] = useState(false);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
@@ -2654,74 +2778,210 @@ function App() {
     finishCallLocally('Ended', notice);
   }
 
+  function resetAuthenticatedState() {
+    setSessionExpiresAt(null);
+    setUserId(null);
+    setName('');
+    setEmail('');
+    setAvatarUrl(null);
+    setCountry('');
+    setProfileGender('');
+    setNativeLanguage('');
+    setLearningLanguage('English');
+    setLevel('Beginner');
+    setPracticeInterests([]);
+    setPartners([]);
+    setPartnerTotalEligible(0);
+    setFriendsList([]);
+    setPendingFriendRequests([]);
+    setSentFriendRequests([]);
+    setRecentCoLearnersList([]);
+    setSelected({ id: null, name: 'BYTALK' });
+    setMessages([]);
+    setUnreadByUser({});
+    setConversations([]);
+    setMessageBanner(null);
+    setSubscription(null);
+    setCallHistory([]);
+    setCallProgressStats(null);
+    setVocab([]);
+    setAiSession(null);
+    setAiMessages([]);
+    setAiCompletion(null);
+    setCall(null);
+    callRef.current = null;
+  }
+
+  async function expireSessionNow(noticeMessage = 'Your 5-hour session has expired. Please sign in again.') {
+    if (expiringSessionRef.current) return;
+    expiringSessionRef.current = true;
+    try {
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+      await clearSession();
+      setSessionVersion((value) => value + 1);
+      resetAuthenticatedState();
+      setLoginPassword('');
+      setRegPassword('');
+      setRegConfirmPassword('');
+      setLoginError(noticeMessage);
+      setScreen('login');
+    } finally {
+      expiringSessionRef.current = false;
+    }
+  }
+
+  useEffect(() => {
+    return registerSessionExpiredHandler((message) => {
+      expireSessionNow(message || 'Your 5-hour session has expired. Please sign in again.');
+    });
+  }, []);
+
+  useEffect(() => {
+    if (sessionChecking) return undefined;
+    if (!activeAuthToken && !['welcome', 'login', 'register'].includes(screen)) {
+      resetAuthenticatedState();
+      setScreen('welcome');
+    }
+    return undefined;
+  }, [sessionChecking, screen, sessionVersion]);
+
+  useEffect(() => {
+    if (sessionChecking) return undefined;
+
+    const verifyActiveSessionWindow = async () => {
+      const token = activeAuthToken || await authStorage.getItem(SESSION_TOKEN_KEY);
+      if (!token) {
+        if (!['welcome', 'login', 'register'].includes(screenRef.current)) {
+          resetAuthenticatedState();
+          setScreen('welcome');
+        }
+        return;
+      }
+      const storedExpiry = sessionExpiresAtRef.current ?? await authStorage.getItem(SESSION_EXPIRES_KEY);
+      const effectiveExpiry = resolveEffectiveExpiryMs(token, storedExpiry);
+      if (!Number.isFinite(effectiveExpiry) || Date.now() >= effectiveExpiry) {
+        await expireSessionNow('Your 5-hour session has expired. Please sign in again.');
+      }
+    };
+
+    let timer = null;
+    if (sessionExpiresAt && activeAuthToken) {
+      const remainingMs = sessionExpiresAt - Date.now();
+      if (remainingMs <= 0) {
+        expireSessionNow('Your 5-hour session has expired. Please sign in again.');
+      } else {
+        timer = setTimeout(() => {
+          expireSessionNow('Your 5-hour session has expired. Please sign in again.');
+        }, remainingMs);
+      }
+    }
+
+    const appStateSub = AppState?.addEventListener?.('change', (nextState) => {
+      if (nextState === 'active') {
+        verifyActiveSessionWindow();
+      }
+    });
+
+    const handleWebResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') {
+        return;
+      }
+      verifyActiveSessionWindow();
+    };
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.addEventListener('focus', handleWebResume);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleWebResume);
+      }
+    }
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      appStateSub?.remove?.();
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleWebResume);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleWebResume);
+        }
+      }
+    };
+  }, [sessionChecking, sessionExpiresAt, sessionVersion]);
+
   // RESTORE SESSION ON APP OPEN (Requirement 7 & 11)
   useEffect(() => {
     let active = true;
 
     async function restoreSession() {
       try {
-        const [token, expiryStr, savedUserStr] = await Promise.all([
+        const [token, expiryStr] = await Promise.all([
           authStorage.getItem(SESSION_TOKEN_KEY),
           authStorage.getItem(SESSION_EXPIRES_KEY),
-          authStorage.getItem(SESSION_USER_KEY),
         ]);
 
-        const expiry = Number(expiryStr);
-        if (!token || !Number.isFinite(expiry) || Date.now() >= expiry) {
+        const effectiveExpiry = resolveEffectiveExpiryMs(token, expiryStr);
+        if (!token || !Number.isFinite(effectiveExpiry) || Date.now() >= effectiveExpiry) {
           await clearSession();
           if (active) {
+            resetAuthenticatedState();
             setScreen('welcome');
             setSessionChecking(false);
           }
           return;
         }
 
-        // Fast immediate restore of saved profile on refresh/reload
-        if (savedUserStr) {
-          try {
-            const cachedUser = JSON.parse(savedUserStr);
-            if (cachedUser) {
-              if (cachedUser.id) setUserId(cachedUser.id);
-              if (cachedUser.name || cachedUser.displayName) setName(cachedUser.displayName || cachedUser.name);
-              if (cachedUser.email) setEmail(cachedUser.email);
-              if (cachedUser.profilePhotoUrl) setAvatarUrl(cachedUser.profilePhotoUrl);
-              if (['male', 'female'].includes(cachedUser.gender)) setProfileGender(cachedUser.gender);
-            }
-          } catch {}
-        }
-
         setAuthToken(token);
+        setSessionExpiresAtValue(effectiveExpiry);
 
         // Validate token cryptographically against backend (Requirement 11)
         const meRes = await request('auth/me');
         if (!active) return;
 
         if (meRes && meRes.ok && meRes.user) {
+          const serverExpiry = Number(meRes.expiresAt);
+          const finalExpiry = Number.isFinite(serverExpiry) && serverExpiry > 0
+            ? Math.min(effectiveExpiry, serverExpiry)
+            : effectiveExpiry;
+          if (Date.now() >= finalExpiry) {
+            await clearSession();
+            resetAuthenticatedState();
+            setScreen('welcome');
+            return;
+          }
+
+          setSessionExpiresAtValue(finalExpiry);
+          setSessionExpiresAt(finalExpiry);
           if (meRes.user.id) setUserId(meRes.user.id);
-          const resolvedName = meRes.user.displayName || meRes.user.name;
-          if (resolvedName) setName(resolvedName);
-          if (meRes.user.email) setEmail(meRes.user.email);
-          if (meRes.user.profilePhotoUrl !== undefined) setAvatarUrl(meRes.user.profilePhotoUrl);
+          const resolvedName = meRes.user.displayName || meRes.user.name || '';
+          setName(resolvedName);
+          setEmail(meRes.user.email || '');
+          setAvatarUrl(meRes.user.profilePhotoUrl ?? null);
           setProfileGender(['male', 'female'].includes(meRes.user.gender) ? meRes.user.gender : '');
-          if (meRes.user.country) setCountry(meRes.user.country);
-          if (meRes.user.nativeLanguage) setNativeLanguage(meRes.user.nativeLanguage);
-          if (meRes.user.learningLanguage) setLearningLanguage(meRes.user.learningLanguage);
-          if (meRes.user.level) setLevel(meRes.user.level);
+          setCountry(meRes.user.country || '');
+          setNativeLanguage(meRes.user.nativeLanguage || '');
+          setLearningLanguage(meRes.user.learningLanguage || 'English');
+          setLevel(meRes.user.level || 'Beginner');
           setPracticeInterests(Array.isArray(meRes.user.practiceInterests) ? meRes.user.practiceInterests : []);
           if (meRes.subscription) {
             setSubscription(meRes.subscription);
           }
-          await authStorage.setItem(SESSION_USER_KEY, JSON.stringify(meRes.user));
+          await Promise.all([
+            authStorage.setItem(SESSION_USER_KEY, JSON.stringify(meRes.user)),
+            authStorage.setItem(SESSION_EXPIRES_KEY, String(finalExpiry)),
+          ]);
           setScreen('home');
           setActiveBottomTab('home');
         } else {
           await clearSession();
+          resetAuthenticatedState();
           setScreen('welcome');
         }
       } catch (err) {
         // Backend validation failed (expired, revoked, or server unavailable)
         if (active) {
           await clearSession();
+          resetAuthenticatedState();
           setScreen('welcome');
         }
       } finally {
@@ -3368,21 +3628,20 @@ function App() {
       });
 
       if (res && res.token && res.user) {
-        await saveSession(res, res.user.name || '');
+        const expiresAt = await saveSession(res, res.user.name || '');
+        setSessionExpiresAt(expiresAt);
         setSessionVersion((value) => value + 1);
-        if (res.user.id) setUserId(res.user.id);
-        if (res.user.name) setName(res.user.name);
-        if (res.user.email) setEmail(res.user.email);
-        if (res.user.profilePhotoUrl) setAvatarUrl(res.user.profilePhotoUrl);
+        setUserId(res.user.id || null);
+        setName(res.user.displayName || res.user.name || '');
+        setEmail(res.user.email || emailTrimmed.toLowerCase());
+        setAvatarUrl(res.user.profilePhotoUrl ?? null);
         setProfileGender(['male', 'female'].includes(res.user.gender) ? res.user.gender : '');
-        if (res.user.country) setCountry(res.user.country);
-        if (res.user.nativeLanguage) setNativeLanguage(res.user.nativeLanguage);
-        if (res.user.learningLanguage) setLearningLanguage(res.user.learningLanguage);
-        if (res.user.level) setLevel(res.user.level);
+        setCountry(res.user.country || '');
+        setNativeLanguage(res.user.nativeLanguage || '');
+        setLearningLanguage(res.user.learningLanguage || 'English');
+        setLevel(res.user.level || 'Beginner');
         setPracticeInterests(Array.isArray(res.user.practiceInterests) ? res.user.practiceInterests : []);
-        if (res.subscription) {
-          setSubscription(res.subscription);
-        }
+        setSubscription(res.subscription || null);
         setLoginPassword('');
         setBackendUp(true);
         setScreen('home');
@@ -3459,16 +3718,16 @@ function App() {
       });
 
       if (res && res.token && res.user) {
-        // Automatically save session and sign in for 15 days
-        await saveSession(res, nameTrimmed);
+        // Automatically save 5-hour session and sign in
+        const expiresAt = await saveSession(res, nameTrimmed);
+        setSessionExpiresAt(expiresAt);
         setSessionVersion((value) => value + 1);
-        if (res.user.id) setUserId(res.user.id);
+        setUserId(res.user.id || null);
         setName(nameTrimmed);
-        setEmail(emailTrimmed);
+        setEmail(emailTrimmed.toLowerCase());
+        setAvatarUrl(res.user.profilePhotoUrl ?? null);
         setProfileGender(res.user.gender || regProfileGender);
-        if (res.subscription) {
-          setSubscription(res.subscription);
-        }
+        setSubscription(res.subscription || null);
         setRegPassword('');
         setRegConfirmPassword('');
         setBackendUp(true);
@@ -3496,25 +3755,14 @@ function App() {
     if (logoutBusy) return;
     setLogoutBusy(true);
     try {
+      if (activeAuthToken) {
+        await request('logout', { method: 'POST' }).catch(() => {});
+      }
       socketRef.current?.disconnect();
       socketRef.current = null;
       await clearSession();
       setSessionVersion((value) => value + 1);
-      setUserId(null);
-      setName('');
-      setEmail('');
-      setAvatarUrl(null);
-      setCountry('');
-      setProfileGender('');
-      setNativeLanguage('');
-      setLearningLanguage('English');
-      setLevel('Beginner');
-      setPracticeInterests([]);
-      setPartners([]);
-      setMessages([]);
-      setUnreadByUser({});
-      setConversations([]);
-      setMessageBanner(null);
+      resetAuthenticatedState();
       setLoginEmail('');
       setLoginPassword('');
       setLoginError('');
@@ -3528,8 +3776,7 @@ function App() {
       setScreen('welcome');
     } catch (error) {
       console.warn('[BYTALK logout] clearSession failed, forcing local logout', error?.message);
-      setUserId(null);
-      setName('');
+      resetAuthenticatedState();
       setScreen('welcome');
     } finally {
       setLogoutBusy(false);
@@ -4470,7 +4717,7 @@ function App() {
           {/* Top unified header on main screens (Images 1 & 4) */}
           {!['welcome', 'login', 'register', 'onboard', 'level', 'call', 'call-complete', 'profile', 'premium', 'aiPractice', 'messages', 'chat'].includes(screen) && (
             <TopBar
-              user={{ displayName: name || 'Prateek Pawar', streak: streak || 0, profilePhotoUrl: avatarUrl }}
+              user={{ displayName: name || '', streak: streak || 0, profilePhotoUrl: avatarUrl }}
               userStats={{ streak: streak || 0 }}
               currentScreen={screen}
               onPressBack={() => {
@@ -4560,7 +4807,7 @@ function App() {
               user={{
                 displayName: name,
                 name,
-                email: email || 'pratikumeshpawar@gmail.com',
+                email: email || '',
                 profilePhotoUrl: avatarUrl,
                 gender: profileGender,
               }}
@@ -4685,7 +4932,7 @@ function App() {
                 <TouchableOpacity
                   activeOpacity={0.88}
                   style={styles.primaryButtonShadow}
-                  onPress={() => setScreen('login')}
+                  onPress={() => setScreen('register')}
                 >
                   <LinearGradient
                     colors={[COLORS.primary, COLORS.secondary]}
@@ -7536,7 +7783,7 @@ function App() {
 
           {screen === 'premium' && (
             <ProSubscriptionScreen
-              user={{ displayName: name || 'BYTALK Learner', email: email || 'learner@bytalk.app' }}
+              user={{ displayName: name || '', email: email || '' }}
               onBack={() => {
                 setActiveBottomTab('home');
                 setScreen('home');
@@ -7675,7 +7922,7 @@ function App() {
           )}
 
           {/* SCREEN GUARDIAN: NEVER SHOW WHITE BLANK SCREEN */}
-          {![
+          {Boolean(activeAuthToken) && ![
             'welcome', 'login', 'register', 'onboard', 'level',
             'home', 'learn', 'call-tab', 'profile', 'discover',
             'messages', 'chat', 'premium', 'practice', 'practiceSession',
@@ -7863,7 +8110,7 @@ function App() {
           <LeaderboardModal
             visible={showLeaderboard}
             onClose={() => setShowLeaderboard(false)}
-            currentUser={{ name }}
+            currentUser={{ name, displayName: name, avatarUrl, streak }}
           />
 
           <HistoryModal

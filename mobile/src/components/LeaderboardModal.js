@@ -25,8 +25,9 @@ const TOP_LEARNERS = [
   },
   {
     rank: 2,
-    name: 'Prateek Pawar (You)',
-    country: 'India 🇮🇳',
+    isCurrentUser: true,
+    name: 'You',
+    country: 'Global 🌍',
     streak: 28,
     minutes: 275,
     avatar: DEFAULT_AVATAR,
@@ -62,6 +63,21 @@ const TOP_LEARNERS = [
 ];
 
 export default function LeaderboardModal({ visible, onClose, currentUser }) {
+  const selfName = (currentUser?.displayName || currentUser?.name || '').trim();
+  const selfFirstName = selfName ? selfName.split(/\s+/)[0] : 'You';
+  const selfDisplayName = selfName ? `${selfName} (You)` : 'You';
+  const selfAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || DEFAULT_AVATAR;
+  const learners = TOP_LEARNERS.map((entry) => (
+    entry.isCurrentUser
+      ? {
+          ...entry,
+          name: selfDisplayName,
+          avatar: selfAvatar,
+          streak: currentUser?.streak ?? entry.streak,
+        }
+      : entry
+  ));
+
   return (
     <Modal visible={visible} animationType="slide" transparent>
       <View style={styles.modalOverlay}>
@@ -89,12 +105,12 @@ export default function LeaderboardModal({ visible, onClose, currentUser }) {
             {/* 2nd Place */}
             <View style={[styles.podiumColumn, { marginTop: 24 }]}>
               <View style={[styles.podiumAvatarCircle, { borderColor: '#38BDF8' }]}>
-                <Image source={{ uri: TOP_LEARNERS[1].avatar }} style={styles.avatarImg} />
+                <Image source={{ uri: learners[1].avatar }} style={styles.avatarImg} />
                 <View style={[styles.rankBadge, { backgroundColor: '#38BDF8' }]}>
                   <Text style={styles.rankBadgeNum}>2</Text>
                 </View>
               </View>
-              <Text style={styles.podiumName} numberOfLines={1}>Prateek</Text>
+              <Text style={styles.podiumName} numberOfLines={1}>{selfFirstName}</Text>
               <View style={[styles.podiumPillar, { height: 60, backgroundColor: '#BAE6FD' }]}>
                 <Text style={styles.podiumPoints}>275m</Text>
               </View>
@@ -104,7 +120,7 @@ export default function LeaderboardModal({ visible, onClose, currentUser }) {
             <View style={styles.podiumColumn}>
               <Text style={{ fontSize: 20, marginBottom: -6 }}>👑</Text>
               <View style={[styles.podiumAvatarCircle, { borderColor: '#FFB800' }]}>
-                <Image source={{ uri: TOP_LEARNERS[0].avatar }} style={styles.avatarImg} />
+                <Image source={{ uri: learners[0].avatar }} style={styles.avatarImg} />
                 <View style={[styles.rankBadge, { backgroundColor: '#FFB800' }]}>
                   <Text style={styles.rankBadgeNum}>1</Text>
                 </View>
@@ -118,7 +134,7 @@ export default function LeaderboardModal({ visible, onClose, currentUser }) {
             {/* 3rd Place */}
             <View style={[styles.podiumColumn, { marginTop: 36 }]}>
               <View style={[styles.podiumAvatarCircle, { borderColor: '#D946EF' }]}>
-                <Image source={{ uri: TOP_LEARNERS[2].avatar }} style={styles.avatarImg} />
+                <Image source={{ uri: learners[2].avatar }} style={styles.avatarImg} />
                 <View style={[styles.rankBadge, { backgroundColor: '#D946EF' }]}>
                   <Text style={styles.rankBadgeNum}>3</Text>
                 </View>
@@ -132,7 +148,7 @@ export default function LeaderboardModal({ visible, onClose, currentUser }) {
 
           {/* Leaderboard List */}
           <ScrollView style={{ maxHeight: 260 }} showsVerticalScrollIndicator={false}>
-            {TOP_LEARNERS.map((learner) => (
+            {learners.map((learner) => (
               <View key={learner.rank} style={styles.learnerRow}>
                 <Text style={styles.rowRank}>#{learner.rank}</Text>
                 <Image source={{ uri: learner.avatar }} style={styles.rowAvatar} />

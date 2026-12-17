@@ -141,8 +141,8 @@ export default function CallTabScreen({
     setSentMap((prev) => ({ ...prev, [uid]: true }));
   };
 
-  const userName = currentUser?.displayName || currentUser?.name || 'Prateek';
-  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || 'https://api.dicebear.com/7.x/avataaars/png?seed=Prateek&top=shortFlat&clothingColor=blue01';
+  const userName = currentUser?.displayName || currentUser?.name || '';
+  const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || `https://api.dicebear.com/7.x/avataaars/png?seed=${encodeURIComponent(userName || 'User')}&top=shortFlat&clothingColor=blue01`;
   const streakCount = currentUser?.streak ?? 0;
   const remainingSeconds = Math.max(0, freeTrialSecondsRemaining);
   const remMinutes = Math.floor(remainingSeconds / 60);

@@ -74,7 +74,8 @@ if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
 if (!process.env.JWT_SECRET) {
   console.warn('JWT_SECRET is unset; sessions will be invalidated when the server restarts.');
 }
-const FIFTEEN_DAYS_SECONDS = 15 * 24 * 60 * 60; // 15 days in seconds
+const SESSION_DURATION_SECONDS = 5 * 60 * 60; // 5 hours (300 minutes) in seconds
+const SESSION_DURATION_MS = SESSION_DURATION_SECONDS * 1000;
 const TURN_URLS = (process.env.TURN_URLS || '').split(',').map((url) => url.trim()).filter(Boolean);
 const TURN_SHARED_SECRET = process.env.TURN_SHARED_SECRET || '';
 if (TURN_URLS.length && !TURN_SHARED_SECRET) {
@@ -256,9 +257,12 @@ function verifyPassword(password, storedHash) {
   return false;
 }
 
-// JWT Token Signing and Verification (15-day expiry)
+// JWT Token Signing and Verification (5-hour expiry)
 function signToken(payload, options = {}) {
-  const expiresInOption = options.expiresIn || '15d';
+  const expiresInSeconds = Number.isFinite(options.expiresInSeconds)
+    ? options.expiresInSeconds
+    : SESSION_DURATION_SECONDS;
+  const expiresInOption = options.expiresIn || expiresInSeconds;
   if (jwtLib?.sign) {
     return jwtLib.sign(payload, JWT_SECRET, { expiresIn: expiresInOption });
   }
@@ -266,7 +270,7 @@ function signToken(payload, options = {}) {
   // RFC 7519 compliant standard JWT implementation
   const header = { alg: 'HS256', typ: 'JWT' };
   const now = Math.floor(Date.now() / 1000);
-  const exp = now + FIFTEEN_DAYS_SECONDS;
+  const exp = now + expiresInSeconds;
   const fullPayload = { ...payload, iat: now, exp };
 
   const b64Header = Buffer.from(JSON.stringify(header)).toString('base64url');
@@ -293,10 +297,18 @@ function verifyToken(token) {
 
   const payload = JSON.parse(Buffer.from(b64Payload, 'base64url').toString('utf8'));
   const now = Math.floor(Date.now() / 1000);
-  if (payload.exp && payload.exp < now) {
+  if (payload.exp && payload.exp <= now) {
     throw new Error('Token expired');
   }
   return payload;
+}
+
+function getTokenExpiryMs(token) {
+  try {
+    const decoded = verifyToken(token);
+    if (decoded?.exp) return decoded.exp * 1000;
+  } catch {}
+  return Date.now() + SESSION_DURATION_MS;
 }
 
 function sanitizeUser(user) {
@@ -685,6 +697,12 @@ async function requireAuth(req, res, next) {
     } catch {}
   }
   if (!user) return res.status(401).json({ error: 'Authentication required' });
+  if (Number(req.user?.tokenVersion || 0) !== Number(user.tokenVersion || 0)) {
+    return res.status(401).json({ error: 'Session invalidated' });
+  }
+  if (user.status === 'suspended') {
+    return res.status(401).json({ error: 'Account suspended' });
+  }
   req.authenticatedUser = user;
   next();
 }
@@ -1081,13 +1099,19 @@ app.post('/api/register', async (req, res) => {
     const cachedUser = cacheUser(newUser.toObject());
     store.users.push(cachedUser);
 
-    // Issue 15-day JWT token
-    const token = signToken({ userId: cachedUser.id, email: newUser.email, tokenVersion: newUser.tokenVersion || 0 }, { expiresIn: '15d' });
+    // Issue 5-hour JWT token
+    const token = signToken(
+      { userId: cachedUser.id, email: newUser.email, tokenVersion: newUser.tokenVersion || 0 },
+      { expiresIn: '5h', expiresInSeconds: SESSION_DURATION_SECONDS }
+    );
+    const expiresAt = getTokenExpiryMs(token);
     return res.status(201).json({
       ok: true,
       user: { ...publicUser(newUser), email: newUser.email },
       subscription: entitlementPayload(newUser),
       token,
+      expiresIn: SESSION_DURATION_SECONDS,
+      expiresAt,
     });
   } catch (error) {
     if (error?.code === 11000) {
@@ -1114,18 +1138,27 @@ app.post('/api/login', async (req, res) => {
     if (!userDocument || !verifyPassword(password, userDocument.passwordHash)) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
+    if (userDocument.status === 'suspended') {
+      return res.status(403).json({ error: 'Your account has been suspended.' });
+    }
 
     const user = cacheUser(userDocument.toObject());
     user.online = true;
     store.users = store.users.map((item) => item.id === user.id ? user : item);
 
-    // Issue 15-day JWT token
-    const token = signToken({ userId: user.id, email: user.email, tokenVersion: user.tokenVersion || 0 }, { expiresIn: '15d' });
+    // Issue 5-hour JWT token
+    const token = signToken(
+      { userId: user.id, email: user.email, tokenVersion: user.tokenVersion || 0 },
+      { expiresIn: '5h', expiresInSeconds: SESSION_DURATION_SECONDS }
+    );
+    const expiresAt = getTokenExpiryMs(token);
     return res.json({
       ok: true,
       user: { ...publicUser(userDocument), email: user.email },
       subscription: entitlementPayload(userDocument),
       token,
+      expiresIn: SESSION_DURATION_SECONDS,
+      expiresAt,
     });
   } catch (error) {
     console.error(`Login database error: ${error.message}`);
@@ -1146,13 +1179,39 @@ app.get('/api/auth/me', async (req, res) => {
     if (!user) {
       return res.status(401).json({ error: 'User session not found or account removed' });
     }
+    if (Number(decoded.tokenVersion || 0) !== Number(user.tokenVersion || 0)) {
+      return res.status(401).json({ error: 'Session has been logged out or invalidated' });
+    }
+    if (user.status === 'suspended') {
+      return res.status(401).json({ error: 'Account suspended' });
+    }
+    const expiresAt = decoded.exp ? decoded.exp * 1000 : null;
+    const expiresIn = decoded.exp ? Math.max(0, decoded.exp - Math.floor(Date.now() / 1000)) : SESSION_DURATION_SECONDS;
     return res.json({
       ok: true,
       user: { ...publicUser(user), email: user.email },
       subscription: entitlementPayload(user),
+      expiresAt,
+      expiresIn,
     });
   } catch (err) {
     return res.status(401).json({ error: err.message || 'Invalid or expired session token' });
+  }
+});
+
+// AUTHENTICATION: LOGOUT (invalidates active session token via tokenVersion)
+app.post('/api/logout', requireAuth, async (req, res) => {
+  try {
+    const userId = String(req.authenticatedUser.id);
+    const updated = await User.findByIdAndUpdate(userId, { $inc: { tokenVersion: 1 } }, { new: true }).lean();
+    if (updated) {
+      const cached = cacheUser(updated);
+      cached.online = false;
+      store.users = store.users.map((user) => user.id === userId ? cached : user);
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Failed to log out cleanly.' });
   }
 });
 
@@ -3931,14 +3990,14 @@ app.get('/api/rtc-config', requireAuth, (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({ iceServers });
 });
-app.get('/api/vocabulary/:userId', (req, res) => {
-  const currentUserId = req.user?.userId || req.params.userId;
-  res.json(store.vocabulary.filter((v) => v.userId === currentUserId || v.userId === req.params.userId));
+app.get('/api/vocabulary/:userId', requireAuth, (req, res) => {
+  const currentUserId = String(req.authenticatedUser.id);
+  res.json(store.vocabulary.filter((v) => String(v.userId) === currentUserId));
 });
 
-app.post('/api/vocabulary', (req, res) => {
+app.post('/api/vocabulary', requireAuth, (req, res) => {
   const { word, category } = req.body;
-  const currentUserId = req.user?.userId || req.body.userId || 'u1';
+  const currentUserId = String(req.authenticatedUser.id);
   if (typeof word !== 'string' || !word.trim() || word.length > 100) return res.status(400).json({ error: 'Invalid word' });
   const item = { id: crypto.randomUUID(), userId: currentUserId, word: word.trim(), category: category || 'Conversation' };
   store.vocabulary.push(item);
@@ -4472,6 +4531,12 @@ io.use(async (socket, next) => {
       } catch {}
     }
     if (!user) throw new Error('Account not found');
+    if (Number(decoded.tokenVersion || 0) !== Number(user.tokenVersion || 0)) {
+      throw new Error('Session invalidated');
+    }
+    if (user.status === 'suspended') {
+      throw new Error('Account suspended');
+    }
     socket.data.userId = String(user.id);
     if (user._id && String(user._id) !== String(user.id)) {
       socket.data.altUserId = String(user._id);

@@ -30,7 +30,9 @@ export const verifyPassword = (password, storedHash) => {
 };
 
 // Pure Node.js JWT implementation (zero external npm dependencies required)
-export const signJwt = (payload, expiresInSeconds = 7 * 24 * 3600) => {
+export const SESSION_DURATION_SECONDS = 5 * 60 * 60; // 5 hours (300 minutes)
+
+export const signJwt = (payload, expiresInSeconds = SESSION_DURATION_SECONDS) => {
   const header = { alg: 'HS256', typ: 'JWT' };
   const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
   const fullPayload = { ...payload, exp, iat: Math.floor(Date.now() / 1000) };
@@ -67,7 +69,7 @@ export const verifyJwt = (token) => {
     if (signature !== expectedSig) return null;
 
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+    if (payload.exp && payload.exp <= Math.floor(Date.now() / 1000)) {
       return null; // Expired
     }
     return payload;

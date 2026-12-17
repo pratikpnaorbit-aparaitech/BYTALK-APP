@@ -285,7 +285,7 @@ export default function ProfileScreen({
             </View>
 
             <Text style={styles.userEmailText} numberOfLines={1}>
-              {user?.email || 'pratikumeshpawar@gmail.com'}
+              {user?.email || ''}
             </Text>
 
             {hasActiveSub ? (

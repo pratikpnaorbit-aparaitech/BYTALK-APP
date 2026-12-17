@@ -1662,7 +1662,7 @@ export default function UserDashboard({
             <View style={styles.settingsUserBox}>
               <Text style={{ fontSize: 32 }}>👨🏽‍💻</Text>
               <View style={{ marginLeft: 12 }}>
-                <Text style={styles.settingsUserName}>{user?.name || 'Pavan Nerkar'}</Text>
+                <Text style={styles.settingsUserName}>{user?.displayName || user?.name || ''}</Text>
                 <Text style={styles.settingsUserEmail}>
                   {user?.country || 'India'} · {user?.nativeLanguage} Native
                 </Text>
