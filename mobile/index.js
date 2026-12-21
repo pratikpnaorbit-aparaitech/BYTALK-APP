@@ -54,8 +54,12 @@ if (typeof global !== 'undefined' && global.ErrorUtils) {
   const originalHandler = global.ErrorUtils.getGlobalHandler();
   global.ErrorUtils.setGlobalHandler((error, isFatal) => {
     console.error('[BYTALK GlobalError]', isFatal ? 'FATAL' : 'NON-FATAL', error?.message || error, error?.stack);
-    if (!isFatal) {
-      return;
+    if (isFatal) {
+      if (reportGlobalError) {
+        reportGlobalError(error);
+      } else {
+        pendingGlobalError = error;
+      }
     }
     try {
       if (originalHandler) originalHandler(error, false);
@@ -66,18 +70,7 @@ if (typeof global !== 'undefined' && global.ErrorUtils) {
 class RootErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: Boolean(latestFatalError), error: latestFatalError };
-  }
-
-  componentDidMount() {
-    this._onFatal = (error) => {
-      this.setState({ hasError: true, error });
-    };
-    fatalListeners.add(this._onFatal);
-  }
-
-  componentWillUnmount() {
-    if (this._onFatal) fatalListeners.delete(this._onFatal);
+    this.state = { hasError: false, error: null };
   }
 
   static getDerivedStateFromError(error) {
@@ -89,20 +82,11 @@ class RootErrorBoundary extends React.Component {
   }
 
   handleRestart = () => {
-    latestFatalError = null;
-    if (!AppComponent) {
-      try {
-        AppComponent = require('./App').default;
-      } catch (retryErr) {
-        this.setState({ hasError: true, error: retryErr });
-        return;
-      }
-    }
     this.setState({ hasError: false, error: null });
   };
 
   render() {
-    if (this.state.hasError || !AppComponent) {
+    if (this.state.hasError) {
       return (
         <SafeAreaView style={styles.errorContainer}>
           <StatusBar barStyle="dark-content" backgroundColor="#FFF7F2" />
@@ -119,7 +103,7 @@ class RootErrorBoundary extends React.Component {
         </SafeAreaView>
       );
     }
-    return <App {...this.props} />;
+    return <AppEntry {...this.props} />;
   }
 }
 

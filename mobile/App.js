@@ -1414,6 +1414,8 @@ function App() {
       const onlineRes = await request(`practice/random-online${queryParams}`);
       if (onlineRes?.code === 'subscription_required') {
         setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
+        setMatchingStatus('searching');
         setSubscriptionError(onlineRes.message || 'Your daily free calling time has ended.');
         await openSubscription();
         return;
@@ -1452,6 +1454,7 @@ function App() {
       setMatchingStatus('connecting');
       setTimeout(() => {
         setIsMatchingCall(false);
+        isMatchingCallRef.current = false;
         startCall(chosenPartner, 'audio', { randomMatchToken: onlineRes.matchToken });
       }, 500);
     } catch (err) {
@@ -1662,6 +1665,7 @@ function App() {
   const [callHistoryError, setCallHistoryError] = useState('');
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
+  const [, setRemoteTrackTick] = useState(0);
   const [callDuration, setCallDuration] = useState(0);
   const [callCompletion, setCallCompletion] = useState(null);
   const [feedbackRating, setFeedbackRating] = useState(0);
@@ -1682,6 +1686,14 @@ function App() {
   const lastCalledPartnerIdRef = useRef(null);
   const recentPartnerHistoryRef = useRef([]);
   const FREE_TRIAL_TOTAL_SECONDS = 600; // 10 minutes free daily speaking practice
+  const DEFAULT_CLIENT_ICE_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+  ];
   const socketRef = useRef(null);
   const peerRef = useRef(null);
   const callRef = useRef(null);
@@ -1689,7 +1701,9 @@ function App() {
   const iceServersRef = useRef([]);
   const pendingIceRef = useRef([]);
   const pendingIceByCallRef = useRef({});
+  const pendingSignalsByCallRef = useRef({});
   const pendingOutgoingIceRef = useRef([]);
+  const acceptingCallRef = useRef(false);
   const signalQueueRef = useRef(Promise.resolve());
   const selectedRef = useRef(selected);
   const userIdRef = useRef(userId);
@@ -2458,7 +2472,9 @@ function App() {
     peerRef.current = null;
     pendingIceRef.current = [];
     pendingIceByCallRef.current = {};
+    pendingSignalsByCallRef.current = {};
     pendingOutgoingIceRef.current = [];
+    acceptingCallRef.current = false;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     setLocalStream(null);
@@ -2580,13 +2596,27 @@ function App() {
     }
   }
 
+  async function loadIceServers() {
+    try {
+      const rtcConfig = await request('rtc-config');
+      if (Array.isArray(rtcConfig?.iceServers) && rtcConfig.iceServers.length > 0) {
+        return rtcConfig.iceServers;
+      }
+    } catch (error) {
+      console.warn('[BYTALK call] rtc-config request failed, using STUN/TURN fallback:', error?.message || error);
+    }
+    return DEFAULT_CLIENT_ICE_SERVERS;
+  }
+
   function createCallPeer(callId, stream, iceServers) {
-    const connection = createPeerConnection(iceServers);
+    const safeIceServers = (Array.isArray(iceServers) && iceServers.length > 0 ? iceServers : DEFAULT_CLIENT_ICE_SERVERS)
+      .map((server) => ({ ...server }));
+    const connection = createPeerConnection(safeIceServers);
     const audioCount = stream?.getAudioTracks ? stream.getAudioTracks().length : 0;
     const videoCount = stream?.getVideoTracks ? stream.getVideoTracks().length : 0;
     console.log('[BYTALK call] peer created', {
       callId,
-      iceServerCount: iceServers.length,
+      iceServerCount: safeIceServers.length,
       audioTracks: audioCount,
       videoTracks: videoCount,
     });
@@ -2598,12 +2628,13 @@ function App() {
         connection.addTrack(track, stream);
       });
     }
-    peerRef.current = { callId, connection };
+    peerRef.current = { callId, connection, reportedConnected: false, closing: false, offerSentForCallId: null };
 
     // Flush any pending ICE candidates that arrived before peer was ready for this callId
     if (callId && pendingIceByCallRef.current[callId]) {
       const earlyIce = pendingIceByCallRef.current[callId].splice(0);
       for (const candidate of earlyIce) {
+        if (!candidate?.candidate) continue;
         if (connection.remoteDescription) {
           try {
             connection.addIceCandidate(makeIceCandidate(candidate));
@@ -2615,7 +2646,7 @@ function App() {
     }
 
     connection.onicecandidate = (event) => {
-      if (!event.candidate) return;
+      if (!event.candidate || !event.candidate.candidate) return;
       const candidate = event.candidate.toJSON ? event.candidate.toJSON() : event.candidate;
       const callIdForCandidate = peerRef.current?.callId;
       if (!callIdForCandidate) {
@@ -2645,13 +2676,17 @@ function App() {
       }
       if (event.streams && event.streams[0]) {
         setRemoteStream(event.streams[0]);
+        setRemoteTrackTick((t) => t + 1);
       } else if (event.track) {
         try {
           let fallbackStream = null;
           if (typeof MediaStream !== 'undefined') {
             fallbackStream = new MediaStream([event.track]);
           }
-          if (fallbackStream) setRemoteStream(fallbackStream);
+          if (fallbackStream) {
+            setRemoteStream(fallbackStream);
+            setRemoteTrackTick((t) => t + 1);
+          }
         } catch (e) {
           console.warn('[BYTALK call] fallback stream error:', e?.message || e);
         }
@@ -2662,10 +2697,12 @@ function App() {
       if (event?.stream) {
         console.log('[BYTALK call] onaddstream event received', { callId: peerRef.current?.callId });
         setRemoteStream(event.stream);
+        setRemoteTrackTick((t) => t + 1);
       }
     };
 
     const updateConnectionState = () => {
+      if (peerRef.current?.connection !== connection || peerRef.current?.closing) return;
       const state = connection.connectionState;
       const iceState = connection.iceConnectionState;
       console.log('[BYTALK call] peer state', { callId: peerRef.current?.callId, state, iceState });
@@ -2673,40 +2710,61 @@ function App() {
         || ((iceState === 'connected' || iceState === 'completed') && !['failed', 'closed'].includes(state));
       if (mediaConnected) {
         updateCall((previous) => previous ? { ...previous, status: 'Connected', connectedAt: previous.connectedAt || new Date().toISOString() } : previous);
-        socketRef.current?.emit('call:connected', { callId: peerRef.current?.callId });
+        if (peerRef.current?.callId && !peerRef.current.reportedConnected) {
+          peerRef.current.reportedConnected = true;
+          socketRef.current?.emit('call:connected', { callId: peerRef.current.callId });
+        }
       } else if (state === 'disconnected' || iceState === 'disconnected') {
+        if (peerRef.current) peerRef.current.reportedConnected = false;
         updateCall((previous) => previous ? { ...previous, status: 'Reconnecting' } : previous);
       } else if (state === 'failed' || iceState === 'failed') {
+        if (peerRef.current) peerRef.current.closing = true;
         const notice = 'The media connection failed. Check your network or TURN server configuration.';
         setCallNotice(notice);
         endCall(notice);
       } else if (state === 'connecting' || iceState === 'checking') {
-        updateCall((previous) => previous ? { ...previous, status: 'Connecting' } : previous);
+        updateCall((previous) => previous && previous.status !== 'Connected' ? { ...previous, status: 'Connecting' } : previous);
       }
     };
     connection.onconnectionstatechange = updateConnectionState;
     connection.oniceconnectionstatechange = updateConnectionState;
+
+    if (callId && pendingSignalsByCallRef.current[callId]?.length) {
+      const bufferedSignals = pendingSignalsByCallRef.current[callId].splice(0);
+      bufferedSignals.forEach((sig) => handleCallSignal(sig));
+    }
+
     return connection;
+  }
+
+  function serializeSessionDescription(desc) {
+    if (!desc) return desc;
+    if (typeof desc.toJSON === 'function') return desc.toJSON();
+    return { type: desc.type, sdp: desc.sdp };
   }
 
   async function createCallOffer(callId) {
     try {
       const connection = peerRef.current?.connection;
       if (!connection || peerRef.current.callId !== callId) return;
+      if (peerRef.current.offerSentForCallId === callId) return;
+      peerRef.current.offerSentForCallId = callId;
       const isVideo = Boolean(callRef.current?.type === 'video');
       const offer = await connection.createOffer({
         offerToReceiveAudio: true,
         offerToReceiveVideo: isVideo,
       });
       await connection.setLocalDescription(offer);
+      const signalPayload = serializeSessionDescription(connection.localDescription || offer);
       console.log('[BYTALK call] signaling offer', { callId });
-      socketRef.current?.emit('call:signal', { callId, kind: 'offer', signal: connection.localDescription || offer }, (res) => {
+      socketRef.current?.emit('call:signal', { callId, kind: 'offer', signal: signalPayload }, (res) => {
         if (res?.error) {
           console.warn('[BYTALK call] offer signal response error:', res.error);
         }
       });
-      updateCall((previous) => previous ? { ...previous, status: 'Connecting' } : previous);
+      updateCall((previous) => previous ? { ...previous, status: previous.status === 'Connected' ? 'Connected' : 'Connecting' } : previous);
     } catch (error) {
+      if (peerRef.current) peerRef.current.offerSentForCallId = null;
       console.warn('[BYTALK call] createCallOffer error:', error?.message || error);
       setCallNotice(error.message || 'Could not start the media connection.');
     }
@@ -2715,11 +2773,16 @@ function App() {
   async function processCallSignal({ callId, kind, signal }) {
     const connection = peerRef.current?.connection;
     if (!connection || peerRef.current.callId !== callId) {
-      if (kind === 'ice' && signal) {
+      if (kind === 'ice' && signal?.candidate) {
         if (!pendingIceByCallRef.current[callId]) {
           pendingIceByCallRef.current[callId] = [];
         }
         pendingIceByCallRef.current[callId].push(signal);
+      } else if ((kind === 'offer' || kind === 'answer') && signal) {
+        if (!pendingSignalsByCallRef.current[callId]) {
+          pendingSignalsByCallRef.current[callId] = [];
+        }
+        pendingSignalsByCallRef.current[callId].push({ callId, kind, signal });
       }
       return;
     }
@@ -2730,33 +2793,33 @@ function App() {
         const pendingForCall = (pendingIceByCallRef.current[callId] || []).splice(0);
         const queuedIce = [...pendingIceRef.current.splice(0), ...pendingForCall];
         for (const candidate of queuedIce) {
+          if (!candidate?.candidate) continue;
           try {
             await connection.addIceCandidate(makeIceCandidate(candidate));
           } catch (e) {}
         }
-        const isVideo = Boolean(callRef.current?.type === 'video');
-        const answer = await connection.createAnswer({
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: isVideo,
-        });
+        const answer = await connection.createAnswer();
         await connection.setLocalDescription(answer);
+        const signalPayload = serializeSessionDescription(connection.localDescription || answer);
         console.log('[BYTALK call] signaling answer', { callId });
-        socketRef.current?.emit('call:signal', { callId, kind: 'answer', signal: connection.localDescription || answer }, (res) => {
+        socketRef.current?.emit('call:signal', { callId, kind: 'answer', signal: signalPayload }, (res) => {
           if (res?.error) {
             console.warn('[BYTALK call] answer signal response error:', res.error);
           }
         });
-        updateCall((previous) => previous ? { ...previous, status: 'Connecting' } : previous);
+        updateCall((previous) => previous ? { ...previous, status: previous.status === 'Connected' ? 'Connected' : 'Connecting' } : previous);
       } else if (kind === 'answer') {
         await connection.setRemoteDescription(makeSessionDescription(signal));
         const pendingForCall = (pendingIceByCallRef.current[callId] || []).splice(0);
         const queuedIce = [...pendingIceRef.current.splice(0), ...pendingForCall];
         for (const candidate of queuedIce) {
+          if (!candidate?.candidate) continue;
           try {
             await connection.addIceCandidate(makeIceCandidate(candidate));
           } catch (e) {}
         }
       } else if (kind === 'ice') {
+        if (!signal?.candidate) return;
         if (connection.remoteDescription) {
           try {
             await connection.addIceCandidate(makeIceCandidate(signal));
@@ -2875,14 +2938,14 @@ function App() {
     }
   }
 
-  function emitWithAck(event, payload) {
+  function emitWithAck(event, payload, timeoutMs = 12000) {
     return new Promise((resolve, reject) => {
       const socket = socketRef.current;
       if (!socket?.connected) {
         reject(new Error('Real-time service is disconnected. Reconnect and try again.'));
         return;
       }
-      socket.timeout(12000).emit(event, payload, (timeoutError, response) => {
+      socket.timeout(timeoutMs).emit(event, payload, (timeoutError, response) => {
         if (timeoutError) {
           reject(new Error('The server did not respond. Please try again.'));
         } else if (response?.error) {
@@ -2897,25 +2960,35 @@ function App() {
   }
 
   async function startCall(partner, type, options = {}) {
-    console.log('[BYTALK call] button pressed', { partnerId: partner?.id, type });
+    const partnerId = String(partner?.id || partner?._id || partner?.userId || '');
+    const normalizedPeer = partnerId ? { ...partner, id: partnerId } : partner;
+    console.log('[BYTALK call] button pressed', { partnerId, type, isPracticeCall: Boolean(options.isPracticeCall) });
     setFriendRequestSentInCall(false);
     setPendingCallFriendRemoval(null);
+    setCallCompletion(null);
+    callCompletionRef.current = null;
     ringtoneManager.unlockAudio();
     if (!activeAuthToken) {
       Alert.alert('Sign in required', 'Sign in before starting a private call.');
       return;
     }
+    if (!partnerId) {
+      Alert.alert('Call Unavailable', 'Could not identify the selected co-learner.');
+      return;
+    }
     const isRandomMatch = Boolean(options.randomMatchToken);
-    if (!isRandomMatch && !isPaidSubscriber()) {
+    const isPracticeCall = Boolean(options.isPracticeCall);
+    const isPracticeOrRandom = isRandomMatch || isPracticeCall;
+    if (!isPracticeOrRandom && !isPaidSubscriber()) {
       setSubscriptionError('An active subscription is required to call a specific co-learner.');
       await openSubscription();
       return;
     }
-    if (isRandomMatch && type !== 'audio') {
+    if (isPracticeOrRandom && type !== 'audio') {
       Alert.alert('Call Unavailable', 'Random matching is currently available for audio calls only.');
       return;
     }
-    const isFriend = checkIsFriend(partner);
+    const isFriend = checkIsFriend(normalizedPeer);
     if (!isFriend) {
       if (type === 'video' && !hasVideoEntitlement()) {
         setSubscriptionError('BYTALK Plus or Pro is required for one-to-one video-call practice.');
@@ -2936,7 +3009,7 @@ function App() {
       return;
     }
 
-    if (partner.id?.startsWith('partner_') || partner.isAi) {
+    if (partnerId.startsWith('partner_') || partner?.isAi) {
       Alert.alert('Notice', 'Voice and video calling are only available with real registered co-learners.');
       return;
     }
@@ -2950,12 +3023,11 @@ function App() {
       return;
     }
 
-    setCallStarting({ partnerId: partner.id, type });
+    setCallStarting({ partnerId, type });
     setCallNotice('Requesting microphone and camera permission…');
     try {
       console.log('[BYTALK call] requesting media', { type });
-      const rtcConfig = await request('rtc-config');
-      iceServersRef.current = rtcConfig.iceServers || [];
+      iceServersRef.current = await loadIceServers();
       const stream = await getLocalMediaStream(type);
       console.log('[BYTALK call] media ready', {
         audio: stream.getAudioTracks().length,
@@ -2965,11 +3037,11 @@ function App() {
       setLocalStream(stream);
       const initialCall = {
         id: null,
-        peer: partner,
+        peer: normalizedPeer,
         type,
         direction: 'outgoing',
-        status: options.isPracticeCall ? 'Connecting' : 'Calling',
-        isPracticeCall: Boolean(options.isPracticeCall),
+        status: isPracticeCall ? 'Connecting' : 'Calling',
+        isPracticeCall,
         matchId: options.matchId || null,
       };
       callRef.current = initialCall;
@@ -2978,20 +3050,21 @@ function App() {
         ? 'Camera unavailable; this call will continue with audio only.'
         : '');
       setCameraEnabled(stream.getVideoTracks().length > 0);
-      setSelected(partner);
+      setSelected(normalizedPeer);
       setScreen('call');
       const speaker = true; // Default speakerphone on for clear practice
       startAudioRoute(type, speaker);
       setSpeakerEnabled(speaker);
       createCallPeer(null, stream, iceServersRef.current);
-      console.log('[BYTALK call] sending call:invite', { to: partner.id, type, randomMatch: isRandomMatch });
+      console.log('[BYTALK call] sending call:invite', { to: partnerId, type, randomMatch: isRandomMatch, isPracticeCall });
       const result = await emitWithAck('call:invite', {
-        to: partner.id,
+        to: partnerId,
         type,
         ...(isRandomMatch ? { randomMatchToken: options.randomMatchToken } : {}),
+        ...(isPracticeCall ? { isPracticeCall: true, matchId: options.matchId || null } : {}),
       });
       console.log('[BYTALK call] invite acknowledged', { callId: result.callId });
-      if (!peerRef.current || callRef.current?.peer.id !== partner.id || callRef.current?.status === 'Ended') {
+      if (!peerRef.current || callRef.current?.peer?.id !== partnerId || callRef.current?.status === 'Ended') {
         socketRef.current?.emit('call:end', { callId: result.callId });
         return;
       }
@@ -2999,6 +3072,7 @@ function App() {
       if (pendingIceByCallRef.current[result.callId]) {
         const earlyCandidates = pendingIceByCallRef.current[result.callId].splice(0);
         for (const candidate of earlyCandidates) {
+          if (!candidate?.candidate) continue;
           if (peerRef.current?.connection?.remoteDescription) {
             try {
               peerRef.current.connection.addIceCandidate(makeIceCandidate(candidate));
@@ -3008,16 +3082,23 @@ function App() {
           }
         }
       }
-      const ringingCall = {
+      if (pendingSignalsByCallRef.current[result.callId]?.length) {
+        const bufferedSignals = pendingSignalsByCallRef.current[result.callId].splice(0);
+        bufferedSignals.forEach((sig) => handleCallSignal(sig));
+      }
+      const alreadyConnectingOrConnected = ['Connecting', 'Connected', 'Reconnecting'].includes(callRef.current?.status);
+      const nextCallState = {
         ...(callRef.current || initialCall),
         id: result.callId,
-        status: 'Ringing',
-        isPracticeCall: Boolean(options.isPracticeCall),
+        status: alreadyConnectingOrConnected ? callRef.current.status : 'Ringing',
+        isPracticeCall,
         matchId: options.matchId || null,
       };
-      callRef.current = ringingCall;
-      updateCall(ringingCall);
-      ringtoneManager.startRinging({ direction: 'outgoing' });
+      callRef.current = nextCallState;
+      updateCall(nextCallState);
+      if (!alreadyConnectingOrConnected) {
+        ringtoneManager.startRinging({ direction: 'outgoing' });
+      }
       const queuedCandidates = pendingOutgoingIceRef.current.splice(0);
       for (const candidate of queuedCandidates) {
         socketRef.current?.emit('call:signal', {
@@ -3035,7 +3116,7 @@ function App() {
       ringtoneManager.stopRinging();
       releaseCallMedia();
       updateCall(null);
-      if (options.isPracticeCall) {
+      if (isPracticeCall) {
         socketRef.current?.emit('practice:cancel', { matchId: options.matchId || practiceMatchRef.current });
         practiceMatchRef.current = null;
       }
@@ -3061,6 +3142,7 @@ function App() {
   }
 
   async function acceptCall(opts = {}) {
+    if (acceptingCallRef.current) return;
     stopSpeech();
     ringtoneManager.unlockAudio();
     ringtoneManager.stopRinging();
@@ -3076,11 +3158,13 @@ function App() {
     const callType = opts.incomingType || callRef.current?.type || 'audio';
     const incoming = callRef.current;
     if (!callId || (incoming && incoming.direction !== 'incoming')) return;
+    if (incoming && !['Ringing', 'Calling'].includes(incoming.status)) return;
+    acceptingCallRef.current = true;
     setCallCompletion(null);
+    callCompletionRef.current = null;
     setScreen('call');
     try {
-      const rtcConfig = await request('rtc-config');
-      iceServersRef.current = rtcConfig.iceServers || [];
+      iceServersRef.current = await loadIceServers();
       const stream = await getLocalMediaStream(callType);
       localStreamRef.current = stream;
       setLocalStream(stream);
@@ -3093,11 +3177,13 @@ function App() {
       setSpeakerEnabled(speaker);
       createCallPeer(callId, stream, iceServersRef.current);
       await emitWithAck('call:accept', { callId });
-      updateCall((previous) => previous ? { ...previous, id: callId, status: 'Connecting' } : previous);
+      updateCall((previous) => previous ? { ...previous, id: callId, status: previous.status === 'Connected' ? 'Connected' : 'Connecting' } : previous);
     } catch (error) {
       releaseCallMedia();
       socketRef.current?.emit('call:reject', { callId });
       finishCallLocally('Ended', error.message || 'Could not accept this call.');
+    } finally {
+      acceptingCallRef.current = false;
     }
   }
 
@@ -3120,7 +3206,7 @@ function App() {
     }
     let notice = '';
     try {
-      await emitWithAck('call:reject', { callId: incoming.id });
+      await emitWithAck('call:reject', { callId: incoming.id }, 4000);
     } catch (error) {
       notice = error.message;
     }
@@ -3132,13 +3218,19 @@ function App() {
     ringtoneManager.stopRinging();
     const currentCall = callRef.current;
     if (!currentCall) return;
+    if (!currentCall.id && (currentCall.isPracticeCall || practiceMatchRef.current)) {
+      socketRef.current?.emit('practice:cancel', { matchId: currentCall.matchId || practiceMatchRef.current });
+      practiceMatchRef.current = null;
+    }
     if (currentCall.id && !currentCall.peer?.isAi && !currentCall.id.startsWith('call_sarah_') && !currentCall.id.startsWith('call_partner_')) {
-      try {
-        const result = await emitWithAck('call:end', { callId: currentCall.id });
-        finishCallLocally('Ended', notice, result.call || result);
-        return;
-      } catch (error) {
-        notice = notice ? (notice + ' ' + error.message) : error.message;
+      if (socketRef.current?.connected) {
+        try {
+          const result = await emitWithAck('call:end', { callId: currentCall.id }, 4000);
+          finishCallLocally('Ended', notice, result.call || result);
+          return;
+        } catch (error) {
+          notice = notice ? (notice + ' ' + error.message) : error.message;
+        }
       }
     }
     finishCallLocally('Ended', notice);
@@ -3256,6 +3348,8 @@ function App() {
       socketRef.current = socket;
       socket.on('connect', () => {
         console.log('[BYTALK socket] connected', { api: API });
+        setChatError((prev) => (prev && prev.toLowerCase().includes('connect') ? '' : prev));
+        setCallNotice((prev) => (prev && prev.startsWith('Call service unavailable:') ? '' : prev));
         loadSubscription();
         request('messages/unread')
           .then(setUnreadByUser)
@@ -3368,6 +3462,8 @@ function App() {
       });
       socket.on('call:incoming', (incoming) => {
         console.log('[BYTALK call] incoming call received', { callId: incoming.callId, type: incoming.type, isPractice: incoming.isPracticeCall });
+        setCallCompletion(null);
+        callCompletionRef.current = null;
         setFriendRequestSentInCall(false);
         setPendingCallFriendRemoval(null);
         ringtoneManager.stopRinging();
@@ -3394,7 +3490,9 @@ function App() {
           matchId: incoming.matchId,
           restricted: Boolean(incoming.restricted),
           randomMatch: Boolean(incoming.randomMatch),
-        });
+        };
+        callRef.current = incomingCallState;
+        updateCall(incomingCallState);
         setCallNotice(incoming.restrictionReason || '');
         setScreen('call');
         ringtoneManager.startRinging({ direction: 'incoming' });
@@ -3415,6 +3513,7 @@ function App() {
         if (pendingIceByCallRef.current[callId]) {
           const earlyCandidates = pendingIceByCallRef.current[callId].splice(0);
           for (const candidate of earlyCandidates) {
+            if (!candidate?.candidate) continue;
             if (peerRef.current?.connection?.remoteDescription) {
               try {
                 peerRef.current.connection.addIceCandidate(makeIceCandidate(candidate));
@@ -3424,9 +3523,17 @@ function App() {
             }
           }
         }
+        if (pendingSignalsByCallRef.current[callId]?.length) {
+          const bufferedSignals = pendingSignalsByCallRef.current[callId].splice(0);
+          bufferedSignals.forEach((sig) => handleCallSignal(sig));
+        }
         const current = callRef.current;
         if (!current?.id || current.id === callId) {
-          const connectingCall = { ...(current || {}), id: callId, status: 'Connecting' };
+          const connectingCall = {
+            ...(current || {}),
+            id: callId,
+            status: current?.status === 'Connected' ? 'Connected' : 'Connecting',
+          };
           callRef.current = connectingCall;
           updateCall(connectingCall);
           createCallOffer(callId);
@@ -3449,7 +3556,9 @@ function App() {
         updateCall((previous) => previous ? {
           ...previous,
           status: title,
-          connectedAt: connectedAt || previous.connectedAt || new Date().toISOString(),
+          connectedAt: status === 'connected'
+            ? (connectedAt || previous.connectedAt || new Date().toISOString())
+            : (connectedAt || previous.connectedAt || null),
           freeCallEndsAt: freeCallEndsAt || previous.freeCallEndsAt || null,
         } : previous);
       });
@@ -3526,7 +3635,7 @@ function App() {
               practiceMatchRef.current = null;
               finishCallLocally('Ended', 'Matched partner did not connect in time. Please try again.');
             }
-          }, 12000);
+          }, 25000);
         }
       });
       socket.on('practice:cancelled', (payload) => {
@@ -7185,11 +7294,13 @@ function App() {
                           {call.peer?.isPro ? '👑 ' : ''}{call.peer?.name || 'Srihari'}
                         </Text>
                         <View style={styles.videoTopTimerRow}>
-                          <View style={styles.activeCallLiveTag}>
-                            <Text style={styles.activeCallLiveTagText}>LIVE</Text>
+                          <View style={[styles.activeCallLiveTag, call.status !== 'Connected' && { backgroundColor: '#D97706' }]}>
+                            <Text style={styles.activeCallLiveTagText}>
+                              {call.status === 'Connected' ? 'LIVE' : String(call.status || 'CONNECTING').toUpperCase()}
+                            </Text>
                           </View>
                           <Text style={styles.videoTopTimerText}>
-                            {formatCallTime(callDuration)}
+                            {call.status === 'Connected' ? formatCallTime(callDuration) : '00:00'}
                           </Text>
                         </View>
                         {callFreeSecondsRemaining !== null && (
@@ -7393,8 +7504,14 @@ function App() {
                 {/* Center: Live Timer + Action Buttons (00 : 52, Green Speaker, Red End Call) */}
                 <View style={styles.refCenterCol}>
                   {call.status !== 'Connected' && (
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#6366F1', marginBottom: 2 }}>
-                      {call.status === 'Ringing' ? '🔔 Ringing...' : 'Connecting...'}
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: call.status === 'Reconnecting' ? '#D97706' : '#6366F1', marginBottom: 2 }}>
+                      {call.status === 'Ringing'
+                        ? '🔔 Ringing...'
+                        : call.status === 'Calling'
+                          ? 'Calling...'
+                          : call.status === 'Reconnecting'
+                            ? 'Reconnecting...'
+                            : 'Connecting...'}
                     </Text>
                   )}
                   {/* Digital Timer (Exact match to 00 : 52 in reference image) */}

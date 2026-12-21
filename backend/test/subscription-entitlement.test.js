@@ -10,7 +10,6 @@ import {
   getFreeTrialSecondsRemaining,
   dayKey,
   getConnectedSecondsOnUtcDay,
-  getFreeTrialSecondsRemaining,
 } from '../src/subscriptions.js';
 
 const today = new Date().toISOString().slice(0, 10);

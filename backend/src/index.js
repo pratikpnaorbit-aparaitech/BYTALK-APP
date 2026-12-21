@@ -1012,6 +1012,57 @@ const userCalls = new Map();
 const callTimers = new Map();
 const callUsageSetupPromises = new Map();
 const randomMatchTickets = new RandomMatchTickets();
+const userUnavailableSet = new Set();
+const practiceMatchQueue = new Map();
+const practiceActiveMatches = new Map();
+const practiceRecentPartners = new Map();
+const PRACTICE_MATCH_TTL_MS = 45000;
+
+function isUserAvailableOnline(userId) {
+  const idStr = String(userId || '');
+  if (!idStr) return false;
+  if (userUnavailableSet.has(idStr) || userUnavailableSet.has(idStr.toLowerCase())) return false;
+  return (userSockets.get(idStr)?.size || userSockets.get(idStr.toLowerCase())?.size || 0) > 0;
+}
+
+function pruneStalePracticeMatches() {
+  const now = Date.now();
+  for (const [mId, match] of practiceActiveMatches.entries()) {
+    const hasLiveCall = Array.from(activeCalls.values()).some((c) => c.matchId === mId);
+    if (!hasLiveCall && now - (match.createdAt || 0) > PRACTICE_MATCH_TTL_MS) {
+      practiceActiveMatches.delete(mId);
+    }
+  }
+}
+
+function cancelPracticeMatch(matchId, initiatorIds = [], reason = 'partner_cancelled') {
+  if (!matchId || !practiceActiveMatches.has(matchId)) return;
+  const entry = practiceActiveMatches.get(matchId);
+  const initiatorSet = new Set((initiatorIds || []).filter(Boolean).map((id) => String(id).toLowerCase()));
+  const callerMatches = entry.callerIds?.some((id) => initiatorSet.has(String(id).toLowerCase()))
+    || initiatorSet.has(String(entry.callerId).toLowerCase());
+  const receiverMatches = entry.receiverIds?.some((id) => initiatorSet.has(String(id).toLowerCase()))
+    || initiatorSet.has(String(entry.receiverId).toLowerCase());
+  if (initiatorSet.size > 0 && !callerMatches && !receiverMatches) return;
+  practiceActiveMatches.delete(matchId);
+  const partnerRooms = callerMatches
+    ? (entry.receiverIds || [entry.receiverId])
+    : (entry.callerIds || [entry.callerId]);
+  emitToUserRooms(partnerRooms, 'practice:cancelled', { matchId, reason });
+}
+
+function pruneStaleUserCalls(ids) {
+  for (const id of ids) {
+    const key = String(id || '');
+    if (!key) continue;
+    const callId = userCalls.get(key);
+    if (!callId || String(callId).startsWith('invite:')) continue;
+    const call = activeCalls.get(callId);
+    if (!call || ['ended', 'rejected', 'missed', 'failed', 'cancelled'].includes(call.status)) {
+      userCalls.delete(key);
+    }
+  }
+}
 
 function emitToUser(userId, event, payload) {
   io.to(`user:${String(userId)}`).emit(event, payload);
@@ -1254,9 +1305,12 @@ function finishCall(call, status, endedBy) {
   const timer = callTimers.get(call.id);
   if (timer) clearTimeout(timer);
   callTimers.delete(call.id);
-  const disconnectTimer = callTimers.get(`disconnect:${call.id}`);
-  if (disconnectTimer) clearTimeout(disconnectTimer);
-  callTimers.delete(`disconnect:${call.id}`);
+  for (const [timerKey, timerHandle] of callTimers.entries()) {
+    if (timerKey === `disconnect:${call.id}` || timerKey.startsWith(`disconnect:${call.id}:`)) {
+      clearTimeout(timerHandle);
+      callTimers.delete(timerKey);
+    }
+  }
   const trialTimer = callTimers.get(`trial:${call.id}`);
   if (trialTimer) clearTimeout(trialTimer);
   callTimers.delete(`trial:${call.id}`);
@@ -1305,6 +1359,7 @@ function finishCall(call, status, endedBy) {
     userCalls.delete(call.callerId);
     userCalls.delete(call.calleeId);
   };
+  releaseCallLocks();
   const statsUpdate = call.connectedAt && !call.progressStatsRecorded
     ? Promise.all([...new Set([call.callerId, call.calleeId])].map((userId) => (
       recordConnectedCallForUser(
@@ -5618,12 +5673,13 @@ app.patch('/api/reports/:id', async (req, res) => {
 
 io.use(async (socket, next) => {
   try {
-    const token = socket.handshake.auth?.token;
+    const token = socket.handshake.auth?.token || socket.handshake.query?.token;
     const decoded = verifyToken(token);
+    if (!decoded?.userId) throw new Error('Invalid token');
     let user = store.users.find((item) => String(item.id) === String(decoded.userId));
     if (!user && decoded.userId) {
       try {
-        const dbUser = await User.findById(decoded.userId).lean();
+        const dbUser = mongoose.isValidObjectId(decoded.userId) ? await User.findById(decoded.userId).lean() : null;
         if (dbUser) {
           user = cacheUser(dbUser);
           store.users.push(user);
@@ -5631,6 +5687,9 @@ io.use(async (socket, next) => {
       } catch {}
     }
     if (!user) throw new Error('Account not found');
+    if (decoded.tokenVersion !== undefined && Number(decoded.tokenVersion || 0) !== Number(user.tokenVersion || 0)) {
+      throw new Error('Session invalidated');
+    }
     socket.data.userId = String(user.id);
     if (user._id && String(user._id) !== String(user.id)) {
       socket.data.altUserId = String(user._id);
@@ -5754,12 +5813,38 @@ io.on('connection', (socket) => {
   });
   if (!wasOnline) io.emit('presence:update', { userId, online: true });
 
-  const ongoingCallId = userCalls.get(userId);
+  const ongoingCallId = userCalls.get(userId) || (socket.data.altUserId ? userCalls.get(socket.data.altUserId) : null);
   if (ongoingCallId) {
     const call = activeCalls.get(ongoingCallId);
-    if (call) {
-      emitToUser(call.callerId, 'call:state', { callId: call.id, status: 'reconnecting' });
-      emitToUser(call.calleeId, 'call:state', { callId: call.id, status: 'reconnecting' });
+    if (call && !['ended', 'rejected', 'missed', 'failed', 'cancelled'].includes(call.status)) {
+      let hadDisconnectTimer = false;
+      for (const participantId of [userId, socket.data.altUserId].filter(Boolean).map(String)) {
+        const timerKey = `disconnect:${call.id}:${participantId}`;
+        const disconnectTimer = callTimers.get(timerKey);
+        if (disconnectTimer) {
+          clearTimeout(disconnectTimer);
+          callTimers.delete(timerKey);
+          hadDisconnectTimer = true;
+        }
+      }
+      if (!wasOnline || hadDisconnectTimer) {
+        const resumeStatus = call.status === 'connected' ? 'connected' : 'reconnecting';
+        const resumePayload = {
+          callId: call.id,
+          status: resumeStatus,
+          ...(call.connectedAt ? { connectedAt: call.connectedAt } : {}),
+        };
+        emitToUserRooms(call.callerIds || [call.callerId], 'call:state', resumePayload);
+        emitToUserRooms(call.calleeIds || [call.calleeId], 'call:state', resumePayload);
+      } else if (call.status === 'connected') {
+        socket.emit('call:state', {
+          callId: call.id,
+          status: 'connected',
+          ...(call.connectedAt ? { connectedAt: call.connectedAt } : {}),
+        });
+      }
+    } else if (!String(ongoingCallId).startsWith('invite:')) {
+      userCalls.delete(userId);
     }
   }
 
@@ -5780,7 +5865,249 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('call:invite', async ({ to, type, randomMatchToken } = {}, acknowledge = () => {}) => {
+  // PRACTICE MATCHING: Find a Partner / Connect with Co-learners
+  socket.on('practice:find_partner', async ({ } = {}, acknowledge = () => {}) => {
+    try {
+      let userDoc = null;
+      if (mongoose.isValidObjectId(userId)) userDoc = await User.findById(userId);
+      if (!userDoc) userDoc = await User.findOne({ $or: [{ name: userId }, { email: userId }] });
+
+      // Subscription / free trial check
+      const hasSubscription = isPaidSubscriber(userDoc);
+      const freeTrialRemaining = getFreeTrialSecondsRemaining(userDoc);
+      if (!hasSubscription && freeTrialRemaining <= 0) {
+        if (typeof acknowledge === 'function') {
+          acknowledge({ error: 'Daily free calling limit reached. Upgrade to PRO to continue.', code: 'subscription_required' });
+        }
+        return;
+      }
+
+      // Searching makes learner available online
+      userUnavailableSet.delete(userId);
+      userUnavailableSet.delete(String(userId).toLowerCase());
+      if (socket.data.altUserId) {
+        userUnavailableSet.delete(String(socket.data.altUserId));
+        userUnavailableSet.delete(String(socket.data.altUserId).toLowerCase());
+      }
+
+      pruneStalePracticeMatches();
+
+      const selfIds = Array.from(new Set([
+        userId,
+        socket.data.altUserId,
+        userDoc?._id ? String(userDoc._id) : null,
+        userDoc?.id ? String(userDoc.id) : null,
+        userDoc?.name,
+        userDoc?.displayName,
+        userDoc?.email,
+      ].filter(Boolean).map(String)));
+
+      pruneStaleUserCalls(selfIds);
+      const selfInCall = selfIds.some((id) => userCalls.has(id));
+      if (selfInCall) {
+        if (typeof acknowledge === 'function') {
+          acknowledge({ error: 'You are already on an active call.' });
+        }
+        return;
+      }
+
+      // Check if self is already reserved in an active connecting practice match
+      const isSelfReserved = Array.from(practiceActiveMatches.values()).some((m) =>
+        selfIds.includes(String(m.callerId)) || selfIds.includes(String(m.receiverId))
+      );
+      if (isSelfReserved) {
+        if (typeof acknowledge === 'function') {
+          acknowledge({ error: 'You are currently connecting to a practice session.' });
+        }
+        return;
+      }
+
+      // Remove self from queue if already waiting
+      selfIds.forEach((id) => practiceMatchQueue.delete(id));
+
+      // Collect eligible partners in queue (random pairing, avoiding immediate repeat if alternatives exist)
+      const selfBlockedSet = new Set((userDoc?.blockedUsers || []).map((b) => String(b).toLowerCase()));
+      const recentPartners = practiceRecentPartners.get(userId) || new Set();
+      const nonRecentEligible = [];
+      const fallbackEligible = [];
+
+      for (const [candidateId, entry] of practiceMatchQueue.entries()) {
+        const candidateIds = Array.from(new Set([
+          candidateId,
+          entry.userDoc?._id ? String(entry.userDoc._id) : null,
+          entry.userDoc?.id ? String(entry.userDoc.id) : null,
+          entry.userDoc?.name,
+          entry.userDoc?.displayName,
+          entry.userDoc?.email,
+        ].filter(Boolean).map(String)));
+
+        if (candidateIds.some((id) => selfIds.includes(id))) continue;
+
+        const candidateSocketAlive = entry.socketId
+          ? io.sockets.sockets.has(entry.socketId)
+          : isUserAvailableOnline(candidateId);
+        if (!candidateSocketAlive || !isUserAvailableOnline(candidateId)) {
+          practiceMatchQueue.delete(candidateId);
+          continue;
+        }
+
+        pruneStaleUserCalls(candidateIds);
+        const candidateInCall = candidateIds.some((id) => userCalls.has(id));
+        if (candidateInCall) {
+          practiceMatchQueue.delete(candidateId);
+          continue;
+        }
+
+        const isCandidateReserved = Array.from(practiceActiveMatches.values()).some((m) =>
+          candidateIds.includes(String(m.callerId)) || candidateIds.includes(String(m.receiverId))
+        );
+        if (isCandidateReserved) {
+          practiceMatchQueue.delete(candidateId);
+          continue;
+        }
+
+        const candidateBlockedSet = new Set((entry.userDoc?.blockedUsers || []).map((b) => String(b).toLowerCase()));
+        const isBlockedByMe = candidateIds.some((id) => selfBlockedSet.has(id.toLowerCase()));
+        const isBlockedByCandidate = selfIds.some((id) => candidateBlockedSet.has(id.toLowerCase()));
+        if (isBlockedByMe || isBlockedByCandidate) {
+          continue;
+        }
+
+        if (recentPartners.has(candidateId)) {
+          fallbackEligible.push(entry);
+        } else {
+          nonRecentEligible.push(entry);
+        }
+      }
+
+      const pool = nonRecentEligible.length > 0 ? nonRecentEligible : fallbackEligible;
+      const matchedCandidate = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+      if (matchedCandidate) {
+        practiceMatchQueue.delete(matchedCandidate.userId);
+      }
+
+      if (matchedCandidate) {
+        const matchId = 'match_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+        const candidateId = matchedCandidate.userId;
+
+        if (!practiceRecentPartners.has(userId)) practiceRecentPartners.set(userId, new Set());
+        practiceRecentPartners.get(userId).add(candidateId);
+        if (!practiceRecentPartners.has(candidateId)) practiceRecentPartners.set(candidateId, new Set());
+        practiceRecentPartners.get(candidateId).add(userId);
+
+        const isUserPaid = isPaidSubscriber(userDoc);
+        const isCandidatePaid = isPaidSubscriber(matchedCandidate.userDoc);
+        let activeCallerId = userId;
+        let activeReceiverId = candidateId;
+        let callerUserDoc = userDoc;
+        let receiverUserDoc = matchedCandidate.userDoc;
+        let callerRooms = selfIds;
+        let receiverRooms = Array.from(new Set([
+          candidateId,
+          matchedCandidate.userDoc?._id ? String(matchedCandidate.userDoc._id) : null,
+          matchedCandidate.userDoc?.id ? String(matchedCandidate.userDoc.id) : null,
+          matchedCandidate.userDoc?.name,
+          matchedCandidate.userDoc?.email,
+        ].filter(Boolean).map(String)));
+
+        if (!isUserPaid && isCandidatePaid) {
+          activeCallerId = candidateId;
+          activeReceiverId = userId;
+          callerUserDoc = matchedCandidate.userDoc;
+          receiverUserDoc = userDoc;
+          const tmpRooms = callerRooms;
+          callerRooms = receiverRooms;
+          receiverRooms = tmpRooms;
+        }
+
+        practiceActiveMatches.set(matchId, {
+          matchId,
+          sessionId: matchId,
+          callerId: activeCallerId,
+          receiverId: activeReceiverId,
+          callerIds: callerRooms,
+          receiverIds: receiverRooms,
+          status: 'connecting',
+          createdAt: Date.now(),
+        });
+
+        const partnerForCaller = {
+          id: activeReceiverId,
+          name: receiverUserDoc?.displayName || receiverUserDoc?.name || 'Co-learner',
+          displayName: receiverUserDoc?.displayName || receiverUserDoc?.name || 'Co-learner',
+          profilePhotoUrl: receiverUserDoc?.profilePhotoUrl || null,
+          country: receiverUserDoc?.country || 'Global',
+          level: receiverUserDoc?.level || 'Intermediate',
+          isPro: isPaidSubscriber(receiverUserDoc),
+        };
+
+        const partnerForReceiver = {
+          id: activeCallerId,
+          name: callerUserDoc?.displayName || callerUserDoc?.name || 'Co-learner',
+          displayName: callerUserDoc?.displayName || callerUserDoc?.name || 'Co-learner',
+          profilePhotoUrl: callerUserDoc?.profilePhotoUrl || null,
+          country: callerUserDoc?.country || 'Global',
+          level: callerUserDoc?.level || 'Intermediate',
+          isPro: isPaidSubscriber(callerUserDoc),
+        };
+
+        emitToUserRooms(callerRooms, 'practice:matched', {
+          matchId,
+          sessionId: matchId,
+          role: 'caller',
+          partner: partnerForCaller,
+        });
+
+        emitToUserRooms(receiverRooms, 'practice:matched', {
+          matchId,
+          sessionId: matchId,
+          role: 'receiver',
+          partner: partnerForReceiver,
+        });
+
+        if (typeof acknowledge === 'function') {
+          acknowledge({ ok: true, matched: true, matchId, sessionId: matchId, partner: userId === activeCallerId ? partnerForCaller : partnerForReceiver });
+        }
+      } else {
+        practiceMatchQueue.set(userId, {
+          userId,
+          socketId: socket.id,
+          userDoc,
+          joinedAt: Date.now(),
+        });
+
+        emitToUserRooms(selfIds, 'practice:searching', { status: 'searching' });
+        if (typeof acknowledge === 'function') {
+          acknowledge({ ok: true, matched: false, status: 'searching' });
+        }
+      }
+    } catch (err) {
+      console.error('[practice:find_partner error]', err.message);
+      if (typeof acknowledge === 'function') {
+        acknowledge({ error: err.message });
+      }
+    }
+  });
+
+  socket.on('practice:cancel', ({ matchId } = {}, acknowledge = () => {}) => {
+    practiceMatchQueue.delete(userId);
+    if (socket.data.altUserId) practiceMatchQueue.delete(socket.data.altUserId);
+
+    if (matchId && practiceActiveMatches.has(matchId)) {
+      cancelPracticeMatch(matchId, userKeys, 'partner_cancelled');
+    }
+    for (const [mId, mEntry] of practiceActiveMatches.entries()) {
+      if (mEntry.callerId === userId || mEntry.receiverId === userId ||
+          (socket.data.altUserId && (mEntry.callerId === socket.data.altUserId || mEntry.receiverId === socket.data.altUserId))) {
+        cancelPracticeMatch(mId, userKeys, 'partner_cancelled');
+      }
+    }
+
+    emitToUserRooms(userKeys, 'practice:cancelled', { status: 'cancelled' });
+    if (typeof acknowledge === 'function') acknowledge({ ok: true });
+  });
+
+  socket.on('call:invite', async ({ to, type, randomMatchToken, isPracticeCall, matchId } = {}, acknowledge = () => {}) => {
     console.log(`Call invite received from ${userId} to ${to} (${type}).`);
     if (typeof acknowledge !== 'function') return;
     if (typeof to !== 'string' || to === userId || !['audio', 'video'].includes(type)) {
@@ -5790,6 +6117,7 @@ io.on('connection', (socket) => {
 
     const reservationId = `invite:${crypto.randomUUID()}`;
     const reservationIds = new Set([userId, socket.data.altUserId].filter(Boolean).map(String));
+    pruneStaleUserCalls(reservationIds);
     if ([...reservationIds].some((id) => userCalls.has(id))) {
       acknowledge({ error: 'You are already on a call.' });
       return;
@@ -5827,6 +6155,9 @@ io.on('connection', (socket) => {
         return;
       }
 
+      const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
+      const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
+
       const hasRandomMatchToken = typeof randomMatchToken === 'string' && randomMatchToken.length > 0;
       const isRandomMatch = hasRandomMatchToken
         && randomMatchTickets.matches(randomMatchToken, callerCallId, calleeCallId);
@@ -5837,11 +6168,30 @@ io.on('connection', (socket) => {
         });
         return;
       }
-      if (isRandomMatch && type !== 'audio') {
+
+      const activeMatchEntry = matchId ? practiceActiveMatches.get(matchId) : null;
+      const isPracticeMatch = Boolean(
+        isPracticeCall
+        && matchId
+        && activeMatchEntry
+        && (activeMatchEntry.callerId === callerCallId || callerIds.includes(activeMatchEntry.callerId) || (activeMatchEntry.callerIds || []).some((id) => callerIds.includes(id)))
+        && (activeMatchEntry.receiverId === calleeCallId || calleeIds.includes(activeMatchEntry.receiverId) || (activeMatchEntry.receiverIds || []).some((id) => calleeIds.includes(id)))
+      );
+      if (isPracticeCall && !isPracticeMatch && !isRandomMatch) {
+        acknowledge({
+          error: 'This practice match has expired. Find another co-learner and try again.',
+          code: 'random_match_expired',
+        });
+        return;
+      }
+
+      const isPracticeOrRandom = isRandomMatch || isPracticeMatch;
+      if (isPracticeOrRandom && type !== 'audio') {
+        if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'call_failed');
         acknowledge({ error: 'Random matching is available for audio calls only.' });
         return;
       }
-      if (!isRandomMatch && !isPaidSubscriber(callerDoc)) {
+      if (!isPracticeOrRandom && !isPaidSubscriber(callerDoc)) {
         acknowledge({
           error: 'An active subscription is required to call a specific co-learner.',
           code: 'subscription_required',
@@ -5849,12 +6199,13 @@ io.on('connection', (socket) => {
         return;
       }
 
-      const callerIds = Array.from(new Set([userId, socket.data.altUserId, callerDoc?._id ? String(callerDoc._id) : null, callerDoc?.name].filter(Boolean)));
-      const calleeIds = Array.from(new Set([to, calleeDoc?._id ? String(calleeDoc._id) : null, calleeDoc?.id ? String(calleeDoc.id) : null, calleeDoc?.name].filter(Boolean)));
+      pruneStaleUserCalls(callerIds);
+      pruneStaleUserCalls(calleeIds);
       if (
         callerIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId)
         || calleeIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId)
       ) {
+        if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'partner_busy');
         acknowledge({ error: 'One of you is already on another call' });
         return;
       }
@@ -5865,29 +6216,24 @@ io.on('connection', (socket) => {
 
       // Check blocks
       if (callerDoc?.blockedUsers?.some((b) => calleeIds.includes(String(b))) || calleeDoc?.blockedUsers?.some((b) => callerIds.includes(String(b)))) {
+        if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'call_failed');
         acknowledge({ error: 'Calling is unavailable for this user.' });
         return;
       }
 
       // Check online status across all callee ID variants
       const isOnline = calleeIds.some((id) => (userSockets.get(String(id).toLowerCase())?.size || userSockets.get(String(id))?.size || 0) > 0);
-      if (!isOnline) {
+      const calleeAvailable = isOnline && (isPracticeMatch || isRandomMatch || calleeIds.some((id) => isUserAvailableOnline(id)));
+      if (!isOnline || !calleeAvailable) {
         console.log(`Call invite rejected: recipient ${to} is offline.`);
+        if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'partner_offline');
         acknowledge({ error: 'This person is offline' });
         return;
       }
 
-      // Check if they are accepted friends
-      const isFriendshipAccepted = await Friendship.exists({
-        status: 'accepted',
-        $or: [
-          { user1: { $in: callerIds }, user2: { $in: calleeIds } },
-          { user1: { $in: calleeIds }, user2: { $in: callerIds } },
-        ],
-      });
-
       if (type === 'audio') {
-        if (isRandomMatch && !canUseAudio(callerDoc)) {
+        if (isPracticeOrRandom && !canUseAudio(callerDoc)) {
+          if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'subscription_required');
           acknowledge({
             error: 'Your 10-minute free trial has ended. Please purchase a subscription to continue speaking practice.',
             code: 'subscription_required',
@@ -5895,6 +6241,7 @@ io.on('connection', (socket) => {
           return;
         }
         if (!canUseAudio(calleeDoc)) {
+          if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'subscription_required');
           acknowledge({
             error: 'This learner has no audio-call time available right now.',
             code: 'recipient_subscription_required',
@@ -5903,38 +6250,27 @@ io.on('connection', (socket) => {
         }
       }
 
-      // Video calls: allowed if friends, or test mode, or active Pro subscription
-      let restrictedForRecipient = false;
-      if (type === 'video') {
-        if (!isFriendshipAccepted && !canStartSubscribedCall(callerDoc, calleeDoc)) {
-          const callerHasSubscription = isPaidSubscriber(callerDoc);
-          acknowledge({
-            error: callerHasSubscription
-              ? 'This co-learner needs an active subscription before you can call them.'
-              : 'An active subscription is required to make video calls.',
-            code: callerHasSubscription ? 'recipient_subscription_required' : 'subscription_required',
-          });
-          return;
-        }
-        const canCallerVideo = isFriendshipAccepted || TEST_ENTITLEMENTS_ENABLED || (callerDoc && canUseVideo(callerDoc));
-        if (!canCallerVideo) {
-          acknowledge({
-            error: 'Video calling requires an active PRO subscription.',
-            code: 'video_plan_required',
-          });
-          return;
-        }
-        restrictedForRecipient = !isFriendshipAccepted && !TEST_ENTITLEMENTS_ENABLED && Boolean(calleeDoc && !canUseVideo(calleeDoc));
+      // Video calls require active Plus or Pro plan (Basic plan is audio-only)
+      const restrictedForRecipient = false;
+      if (type === 'video' && !canUseVideo(callerDoc)) {
+        if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'call_failed');
+        acknowledge({
+          error: 'Video calling requires an active Plus or Pro subscription. Please upgrade your plan.',
+          code: 'video_plan_required',
+        });
+        return;
       }
 
       const callerInCall = callerIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId);
       const calleeInCall = calleeIds.some((id) => userCalls.has(String(id)) && userCalls.get(String(id)) !== reservationId);
       if (callerInCall || calleeInCall) {
+        if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'partner_busy');
         acknowledge({ error: 'One of you is already on another call' });
         return;
       }
       const recipientSocketIds = connectedSocketIdsForUsers(calleeIds);
       if (recipientSocketIds.length === 0) {
+        if (isPracticeMatch) cancelPracticeMatch(matchId, callerIds, 'partner_offline');
         acknowledge({ error: 'This learner went offline. Please find another co-learner.' });
         return;
       }
@@ -5955,6 +6291,8 @@ io.on('connection', (socket) => {
         calleeIds,
         type,
         randomMatch: Boolean(isRandomMatch),
+        isPracticeCall: Boolean(isPracticeMatch),
+        matchId: isPracticeMatch ? matchId : null,
         status: 'ringing',
         createdAt,
       };
@@ -5974,6 +6312,8 @@ io.on('connection', (socket) => {
         type,
         createdAt,
         randomMatch: call.randomMatch,
+        isPracticeCall: call.isPracticeCall,
+        matchId: call.matchId,
         restricted: restrictedForRecipient,
         restrictionReason: restrictedForRecipient ? 'A BYTALK Plus or Pro subscription is required to accept video calls.' : null,
         caller: sanitizeUser(caller) || { id: userId, name: caller?.name || 'BYTALK User' },
@@ -5983,7 +6323,7 @@ io.on('connection', (socket) => {
       console.log(`Call ${call.id} is ringing for ${to}; delivered to ${recipientSocketIds.length} socket(s).`);
       acknowledge({ callId: call.id, status: 'ringing' });
       armCallTimeout(call, 'ringing', 35000, () => {
-        finishCall(call, 'missed', null);
+        finishCall(call, 'missed', null).catch(() => {});
         emitToUserRooms(callerIds, 'call:missed', { callId: call.id, status: 'missed' });
         emitToUserRooms(calleeIds, 'call:ended', { callId: call.id, status: 'missed' });
       });
@@ -6016,7 +6356,8 @@ io.on('connection', (socket) => {
       acknowledge({ error: 'Could not verify call access. Please try again.', code: 'entitlement_check_failed' });
       return;
     }
-    const accessError = !call.randomMatch && !isPaidSubscriber(callerDoc)
+    const isPracticeOrRandom = Boolean(call.randomMatch || call.isPracticeCall);
+    const accessError = !isPracticeOrRandom && !isPaidSubscriber(callerDoc)
       ? {
         error: 'An active subscription is required to call a specific co-learner.',
         code: 'subscription_required',
@@ -6051,7 +6392,7 @@ io.on('connection', (socket) => {
     emitToUserRooms(allCallerIds, 'call:accepted', { callId: call.id, status: 'connecting' });
     acknowledge({ ok: true });
     armCallTimeout(call, 'connecting', 45000, () => {
-      finishCall(call, 'failed', null);
+      finishCall(call, 'failed', null).catch(() => {});
       const allCalleeIds = Array.from(new Set(call.calleeIds || [call.calleeId]));
       emitToUserRooms(allCallerIds, 'call:ended', { callId: call.id, status: 'failed', reason: 'connection-timeout' });
       emitToUserRooms(allCalleeIds, 'call:ended', { callId: call.id, status: 'failed', reason: 'connection-timeout' });
@@ -6102,12 +6443,17 @@ io.on('connection', (socket) => {
   });
 
   socket.on('call:partner-mute', ({ callId, toUserId, sessionId, isMuted } = {}, acknowledge = () => {}) => {
-    let recipientId = toUserId;
-    if (!recipientId && callId) {
-      const call = activeCalls.get(callId);
-      recipientId = call && participantForCall(call, userId);
-    }
-    if (recipientId) {
+    const call = callId ? activeCalls.get(callId) : null;
+    const recipientId = toUserId || (call && participantForCall(call, userId, socket.data.altUserId));
+    if (call) {
+      const myIds = [userId, socket.data.altUserId, socket.data.username].filter(Boolean).map(String);
+      const callerIds = (call.callerIds || [call.callerId]).filter(Boolean).map(String);
+      const calleeIds = (call.calleeIds || [call.calleeId]).filter(Boolean).map(String);
+      const isCaller = myIds.some((id) => callerIds.includes(id) || callerIds.map((x) => x.toLowerCase()).includes(id.toLowerCase()));
+      const targetIds = Array.from(new Set(isCaller ? calleeIds : callerIds));
+      emitToUserRooms(targetIds, 'call:partner-mute', { callId: callId || sessionId, isMuted: Boolean(isMuted) });
+      acknowledge({ ok: true });
+    } else if (recipientId) {
       console.log(`Forwarding mute state (${Boolean(isMuted)}) to ${recipientId}`);
       emitToUser(recipientId, 'call:partner-mute', { callId: callId || sessionId, isMuted: Boolean(isMuted) });
       acknowledge({ ok: true });
@@ -6137,8 +6483,8 @@ io.on('connection', (socket) => {
       if (!setupPromise) {
         setupPromise = (async () => {
           const [callerDoc, calleeDoc] = await Promise.all([
-            User.findById(call.callerId),
-            User.findById(call.calleeId),
+            mongoose.isValidObjectId(call.callerId) ? User.findById(call.callerId) : null,
+            mongoose.isValidObjectId(call.calleeId) ? User.findById(call.calleeId) : null,
           ]);
           if (!callerDoc || !calleeDoc) throw new Error('Call participant could not be loaded for usage tracking.');
 
@@ -6151,7 +6497,7 @@ io.on('connection', (socket) => {
             if (call.type === 'audio' && !isPaidSubscriber(participant)) {
               const remainingSeconds = getFreeTrialSecondsRemaining(participant, connectedAt);
               if (remainingSeconds <= 0) {
-                await participant.save();
+                if (participant.isModified()) await participant.save();
                 return false;
               }
               snapshots[String(participantId)] = {
@@ -6160,7 +6506,7 @@ io.on('connection', (socket) => {
                 accountedAt: connectedAt.toISOString(),
               };
             }
-            await participant.save();
+            if (participant.isModified()) await participant.save();
           }
           call.freeVoiceUsageSnapshots = snapshots;
           call.freeVoiceUsageInitialized = true;
@@ -6261,19 +6607,21 @@ io.on('connection', (socket) => {
 
     const callId = userCalls.get(userId) || (socket.data.altUserId ? userCalls.get(socket.data.altUserId) : null);
     const call = activeCalls.get(callId);
-    if (call) {
+    if (call && !userSockets.get(userId)?.size) {
       const allCallerIds = Array.from(new Set(call.callerIds || [call.callerId]));
       const allCalleeIds = Array.from(new Set(call.calleeIds || [call.calleeId]));
       const isCaller = allCallerIds.includes(String(userId)) || (socket.data.altUserId && allCallerIds.includes(String(socket.data.altUserId)));
       const targetIds = isCaller ? allCalleeIds : allCallerIds;
-      targetIds.forEach((id) => emitToUser(id, 'call:state', { callId, status: 'reconnecting' }));
+      emitToUserRooms(targetIds, 'call:state', { callId, status: 'reconnecting' });
       const timerKey = `disconnect:${call.id}:${userId}`;
+      const existingDisconnectTimer = callTimers.get(timerKey);
+      if (existingDisconnectTimer) clearTimeout(existingDisconnectTimer);
       const timer = setTimeout(() => {
         if (!activeCalls.has(callId) || (userSockets.get(userId)?.size || 0)) return;
-        finishCall(call, 'ended', userId);
+        finishCall(call, 'ended', userId).catch(() => {});
         const ended = { callId, status: 'ended', reason: 'disconnected' };
-        allCallerIds.forEach((id) => emitToUser(id, 'call:ended', ended));
-        allCalleeIds.forEach((id) => emitToUser(id, 'call:ended', ended));
+        emitToUserRooms(allCallerIds, 'call:ended', ended);
+        emitToUserRooms(allCalleeIds, 'call:ended', ended);
       }, 30000);
       timer.unref?.();
       callTimers.set(timerKey, timer);

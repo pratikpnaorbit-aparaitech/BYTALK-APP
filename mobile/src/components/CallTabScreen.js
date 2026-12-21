@@ -171,25 +171,6 @@ export default function CallTabScreen({
   const confirmRemoveFriend = (friend) => {
     setPendingFriendRemoval(String(friend.id || friend._id || friend.name || ''));
   };
-  // Responsive radar scale so pulse rings never clip on compact phones or overflow tablets
-  const radarScale = Math.max(0.72, Math.min(1.08, Math.min((viewportWidth - 36) / 280, (viewportHeight - 250) / 280)));
-  const renderRadarRing = (anim, size) => (
-    <Animated.View
-      style={[
-        styles.radarPulseRing,
-        {
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          opacity: anim.interpolate({
-            inputRange: [1, 1.25],
-            outputRange: [0.72, 0.16],
-          }),
-          transform: [{ scale: anim }],
-        },
-      ]}
-    />
-  );
 
   // Animated pulse for radar matching
   const pulseAnim1 = useRef(new Animated.Value(1)).current;
@@ -1023,6 +1004,7 @@ export default function CallTabScreen({
                 <Text style={styles.progressCardSub}>Practice daily to build fluency and confidence</Text>
               </View>
             </View>
+          </View>
 
           {/* Stats Grid: Calls, Speaking Mins, Co-learner Rating */}
           <View style={styles.statsTwoColRow}>
@@ -1030,9 +1012,9 @@ export default function CallTabScreen({
               <Text style={styles.statMiniNum}>
                 {ratingsReceived > 0 && averageRating !== null ? `⭐ ${averageRating.toFixed(1)}` : '—'}
               </Text>
-              <Text style={styles.comparisonTextDivider}> | </Text>
-              <Text style={styles.comparisonTextBold}>
-                This week : {effectiveProgressStats?.thisWeekCalls ?? 0} Calls
+              <Text style={styles.statMiniLabel}>Co-learner Rating</Text>
+              <Text style={styles.progressCardSub}>
+                {progressStats ? `${ratingsReceived} ratings received` : 'Ratings received'}
               </Text>
             </View>
             <View style={[styles.statMiniCard, isCompactWidth && styles.compactStatMiniCard]}>
@@ -1131,17 +1113,19 @@ export default function CallTabScreen({
                 { transform: [{ scale: pulseAnim1 }] },
               ]}
             >
-              <Image
-                source={{ uri: userAvatar }}
-                style={[
+              {renderProfileAvatar(
+                userAvatar,
+                userName,
+                [
                   styles.radarAvatarImg,
                   {
                     width: radarSize * (104 / 280),
                     height: radarSize * (104 / 280),
                     borderRadius: radarSize * (52 / 280),
                   },
-                ]}
-              />
+                ],
+                Math.max(18, Math.round(32 * radarScale))
+              )}
             </Animated.View>
 
             {/* Orbiting Magnifying Glasses */}
@@ -1402,6 +1386,23 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 14,
   },
+  guidelineIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  guidelineEmoji: {
+    fontSize: 20,
+  },
+  guidelineText: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#1E293B',
+    lineHeight: 19,
+  },
   callerAvatarWrapper: {
     position: 'relative',
   },
@@ -1612,6 +1613,31 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#64748B',
     fontWeight: '500',
+  },
+  dailyLimitReachedMessage: {
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#FEF2F2',
+  },
+  dailyLimitReachedText: {
+    color: '#B91C1C',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  upgradeAfterLimitButton: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#4F46E5',
+  },
+  upgradeAfterLimitText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
   },
   tryCallBtn: {
     flexDirection: 'row',
@@ -2026,6 +2052,64 @@ const styles = StyleSheet.create({
   progressLimitBadgeCompact: {
     marginTop: 8,
   },
+  progressLimitText: {
+    color: '#2563EB',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  progressMetricBig: {
+    marginTop: 14,
+  },
+  progressMetricBigNum: {
+    fontSize: 26,
+    fontWeight: '900',
+    color: '#6366F1',
+  },
+  progressMetricBigLabel: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  statsTwoColRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  statMiniCard: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 16,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#EEF2F6',
+  },
+  compactStatMiniCard: {
+    padding: 12,
+  },
+  statMiniNum: {
+    fontSize: 20,
+    fontWeight: '900',
+    color: '#0F172A',
+  },
+  statMiniLabel: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 4,
+    fontWeight: '600',
+  },
+  badgesRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    marginTop: 14,
+  },
+  badgeItem: {
+    alignItems: 'center',
+  },
+  badgeLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+  },
   acceptReqBtnText: {
     color: '#FFFFFF',
     fontSize: 12.5,
@@ -2036,184 +2120,6 @@ const styles = StyleSheet.create({
     padding: 6,
     borderRadius: 8,
   },
-
-  /* PROGRESS TAB (SCREENSHOT 5) */
-  progressContentScroll: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 40,
-  },
-  progressHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  progressHeaderTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#1E293B',
-  },
-  faqsLink: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: '#6366F1',
-  },
-  progressMainCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 18,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-  },
-  statsSplitRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  statsLeftCol: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  purplePhoneIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#EEF2FF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  compactStatMiniCard: {
-    padding: 12,
-  },
-  statMiniNum: {
-    fontSize: 20,
-    fontWeight: '900',
-    color: '#1E293B',
-    lineHeight: 26,
-  },
-  statSubText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  statMutedText: {
-    fontSize: 10.5,
-    color: '#94A3B8',
-  },
-  statsVerticalDivider: {
-    width: 1,
-    height: 48,
-    backgroundColor: '#E2E8F0',
-    marginHorizontal: 10,
-  },
-  statsRightCol: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingLeft: 6,
-  },
-  cardHorizontalDivider: {
-    height: 1,
-    backgroundColor: '#F1F5F9',
-    marginVertical: 14,
-  },
-  comparisonSubheadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  comparisonTextBold: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#1E293B',
-  },
-  comparisonTextDivider: {
-    fontSize: 13,
-    color: '#CBD5E1',
-  },
-  weeklyChartContainer: {
-    marginBottom: 14,
-  },
-  chartGridWrapper: {
-    gap: 12,
-  },
-  gridLineRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  yAxisLabel: {
-    width: 32,
-    fontSize: 11,
-    color: '#94A3B8',
-    textAlign: 'right',
-  },
-  gridDashedLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: '#F1F5F9',
-  },
-  chartPlotArea: {
-    position: 'relative',
-    height: 10,
-  },
-  fridayYellowDot: {
-    position: 'absolute',
-    right: 32,
-    top: -12,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#FACC15',
-  },
-  xAxisRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingLeft: 42,
-    paddingRight: 10,
-    marginTop: 8,
-  },
-  xAxisDayLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#94A3B8',
-  },
-  xAxisDayLabelPurple: {
-    color: '#6366F1',
-  },
-  chartLegendRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#F8FAFC',
-    marginTop: 6,
-  },
-  legendItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  legendDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
-  },
-  legendText: {
-    fontSize: 12,
-    color: '#64748B',
-  },
-  legendTextBold: {
-    fontWeight: '700',
-    color: '#1E293B',
-  },
   motivationalBanner: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
@@ -2221,7 +2127,7 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
     paddingVertical: 14,
     paddingHorizontal: 16,
-    marginTop: 16,
+    marginTop: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2236,24 +2142,27 @@ const styles = StyleSheet.create({
   /* RADAR OVERLAY */
   matchingOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
+    backgroundColor: '#F7F6FE',
+    zIndex: 9999,
     alignItems: 'center',
-    justifyContent: 'center',
-    padding: 24,
-    zIndex: 999,
+    justifyContent: 'space-between',
+    paddingTop: Platform.OS === 'ios' ? 50 : 36,
+    paddingBottom: Platform.OS === 'ios' ? 40 : 28,
+    paddingHorizontal: 24,
   },
   matchingTopArea: {
     alignItems: 'center',
-    marginBottom: 40,
   },
   matchingTitle: {
     fontSize: 22,
-    fontWeight: '900',
+    fontWeight: '700',
     color: '#1E293B',
-    marginBottom: 8,
+    textAlign: 'center',
   },
   matchingTitlePurple: {
     color: '#6366F1',
+    fontWeight: '900',
+    textDecorationLine: 'underline',
   },
   matchingSub: {
     fontSize: 13.5,
@@ -2261,52 +2170,94 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 19,
     maxWidth: 280,
+    marginTop: 6,
   },
-  radarContainer: {
-    width: 260,
-    height: 260,
+  radarCenterArea: {
+    width: 280,
+    height: 280,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 40,
+    position: 'relative',
   },
-  radarPulseRing: {
+  radarCircleOuter: {
     position: 'absolute',
-    width: 150,
-    height: 150,
-    borderRadius: 75,
-    borderWidth: 2,
-    borderColor: 'rgba(99, 102, 241, 0.3)',
+    width: 270,
+    height: 270,
+    borderRadius: 135,
+    backgroundColor: '#E0E7FF',
+    opacity: 0.45,
   },
-  radarCenterAvatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#EEF2FF',
-    borderWidth: 3,
-    borderColor: '#6366F1',
+  radarCircleMid: {
+    position: 'absolute',
+    width: 190,
+    height: 190,
+    borderRadius: 95,
+    backgroundColor: '#C7D2FE',
+    opacity: 0.6,
+  },
+  radarCircleInner: {
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    backgroundColor: '#FDE047',
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 6,
-    shadowColor: '#6366F1',
-    shadowOpacity: 0.3,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
+    overflow: 'hidden',
+    borderWidth: 3,
+    borderColor: '#FFFFFF',
+    elevation: 8,
   },
   radarAvatarImg: {
-    width: 74,
-    height: 74,
-    borderRadius: 37,
+    width: 104,
+    height: 104,
+    borderRadius: 52,
+  },
+  magnifierIcon: {
+    position: 'absolute',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  matchingGreenBanner: {
+    backgroundColor: '#DCFCE7',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    width: '100%',
+  },
+  matchingGreenText: {
+    color: '#15803D',
+    fontSize: 12.5,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 18,
   },
   cancelSearchBtn: {
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 28,
-    paddingVertical: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     borderRadius: 24,
+    paddingVertical: 12,
+    width: '100%',
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 2,
   },
   cancelSearchBtnText: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#64748B',
+    color: '#1E293B',
   },
   emptyRequestsContainer: {
     alignItems: 'center',
