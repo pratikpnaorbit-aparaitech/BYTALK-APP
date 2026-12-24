@@ -1,55 +1,55 @@
-import React, { useEffect, useRef, useState } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  ScrollView,
-  SafeAreaView,
-  StatusBar,
-  Platform,
-  Alert,
-  Image,
-  RefreshControl,
-  StyleSheet,
-  Dimensions,
-  useWindowDimensions,
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  findNodeHandle,
-  Linking,
-  Switch,
-  BackHandler,
-  Modal,
-  Animated,
-  Easing,
-  Keyboard,
-  AppState,
-} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { io } from 'socket.io-client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as Sharing from 'expo-sharing';
-import { createPeerConnection, getLocalMediaStream, makeIceCandidate, makeSessionDescription, setAudioRoute, setMicrophoneMuted, startAudioRoute, stopAudioRoute, switchCamera } from './rtc';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  AppState,
+  BackHandler,
+  Dimensions,
+  Easing,
+  findNodeHandle,
+  Image,
+  Keyboard,
+  KeyboardAvoidingView,
+  Linking,
+  Modal,
+  Platform,
+  RefreshControl,
+  SafeAreaView,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { io } from 'socket.io-client';
 import CallAudio from './CallAudio';
 import CallVideo from './CallVideo';
-import { configureSubscription, purchasePlan, restorePurchases } from './src/subscription';
-import { speakText, speakEnglish, stopSpeech, isSpeaking, LANGUAGE_LOCALES } from './src/utils/speechHelper';
-import ringtoneManager from './src/utils/ringtoneHelper';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import TopBar from './src/components/TopBar';
+import { createPeerConnection, getLocalMediaStream, makeIceCandidate, makeSessionDescription, setAudioRoute, setMicrophoneMuted, startAudioRoute, stopAudioRoute, switchCamera } from './rtc';
 import BottomNav from './src/components/BottomNav';
+import CallTabScreen from './src/components/CallTabScreen';
+import HistoryModal from './src/components/HistoryModal';
 import HomeScreen from './src/components/HomeScreen';
+import LeaderboardModal from './src/components/LeaderboardModal';
+import LearnScreen from './src/components/LearnScreen';
+import NotificationsModal from './src/components/NotificationsModal';
 import ProSubscriptionScreen from './src/components/ProSubscriptionScreen';
 import ProfileScreen from './src/components/ProfileScreen';
-import LearnScreen from './src/components/LearnScreen';
-import CallTabScreen from './src/components/CallTabScreen';
-import LeaderboardModal from './src/components/LeaderboardModal';
-import HistoryModal from './src/components/HistoryModal';
-import NotificationsModal from './src/components/NotificationsModal';
+import TopBar from './src/components/TopBar';
+import { configureSubscription, purchasePlan, restorePurchases } from './src/subscription';
+import ringtoneManager from './src/utils/ringtoneHelper';
+import { LANGUAGE_LOCALES, speakText, stopSpeech } from './src/utils/speechHelper';
 
 const welcomeImage = require('./assets/bytalk-welcome-art.png');
 const logoIconImage = require('./assets/logo_icon.png');
@@ -8447,7 +8447,6 @@ function App() {
               onPressHistory={() => setShowHistoryModal(true)}
               isPro={aiPracticeIsPro}
               freeCreditsRemaining={aiFreeCreditsRemaining}
-              request={request}
               apiBaseUrl={API}
             />
           )}
