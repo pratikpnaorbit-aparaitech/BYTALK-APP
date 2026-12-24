@@ -52,7 +52,6 @@ export default function CallTabScreen({
   onDirectCall,
   onDirectVideoCall,
   onDirectChat,
-  onSendFriendRequest,
   onAcceptFriendRequest,
   onDeclineFriendRequest,
   onCancelFriendRequest,
@@ -77,10 +76,6 @@ export default function CallTabScreen({
   const [bottomCardMinimized, setBottomCardMinimized] = useState(false);
   const [clockNow, setClockNow] = useState(Date.now());
   const [searchFriendText, setSearchFriendText] = useState('');
-  const [sentMap, setSentMap] = useState({});
-
-  // Dynamic Caller History for Practice Tab (populated from backend only, never fake demo profiles)
-  const [practiceHistory, setPracticeHistory] = useState([]);
 
   // Dynamic Progress Stats for Progress Tab
   const [internalProgressStats, setInternalProgressStats] = useState({
@@ -103,39 +98,11 @@ export default function CallTabScreen({
 
   const effectiveProgressStats = progressStats || internalProgressStats;
 
-  // Fetch Practice History and Progress Data from backend (gracefully handles 404 against older deployments)
+  // Fetch Practice Progress Data from backend (gracefully handles 404 against older deployments)
   const loadPracticeData = async () => {
     if (!request) return;
     try {
-      const [histRes, progRes] = await Promise.all([
-        request('practice/history').catch(() => null),
-        request('practice/progress').catch(() => null),
-      ]);
-      if (histRes?.ok && Array.isArray(histRes.history)) {
-        setPracticeHistory(histRes.history);
-      } else {
-        const callsRes = await request('calls').catch(() => null);
-        if (Array.isArray(callsRes?.calls)) {
-          const selfId = String(currentUser?.id || currentUser?._id || '');
-          const mappedHistory = callsRes.calls.slice(0, 15).map((c) => {
-            const partner = String(c.caller?.id || c.callerId || '') === selfId ? c.callee : c.caller;
-            const durSec = Number(c.durationSeconds) || 0;
-            return {
-              id: String(c.id || c.callId || c._id || Math.random()),
-              partnerId: String(partner?.id || partner?._id || ''),
-              partnerName: partner?.displayName || partner?.name || 'Co-learner',
-              partnerAvatar: partner?.profilePhotoUrl || partner?.avatarUrl || null,
-              isPro: Boolean(partner?.isPro),
-              dateText: c.createdAt ? new Date(c.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Recent',
-              durationText: durSec >= 60 ? `${Math.round(durSec / 60)} min` : `${durSec}secs`,
-              durationSeconds: durSec,
-              isIncoming: String(c.calleeId || '') === selfId,
-              status: c.status || 'completed',
-            };
-          }).filter((item) => item.partnerId);
-          setPracticeHistory(mappedHistory);
-        }
-      }
+      const progRes = await request('practice/progress').catch(() => null);
       if (progRes?.ok) {
         setInternalProgressStats(progRes);
       } else {
@@ -217,24 +184,6 @@ export default function CallTabScreen({
     }
   };
 
-  const handleSendRequestLocal = async (targetUser) => {
-    const uid = targetUser.id || targetUser._id || targetUser.name || targetUser.displayName;
-    setSentMap((prev) => ({ ...prev, [uid]: true }));
-    if (onSendFriendRequest) {
-      const requestSent = await onSendFriendRequest({ ...targetUser, isPracticeCall: true });
-      if (requestSent === false) {
-        setSentMap((prev) => {
-          const next = { ...prev };
-          delete next[uid];
-          return next;
-        });
-        return;
-      }
-    } else {
-      Alert.alert('Friend Request Sent! 🤝', `Your friend request has been sent to ${targetUser.name || 'Co-learner'}.`);
-    }
-  };
-
   const userName = currentUser?.displayName || currentUser?.name || 'Learner';
   const userAvatar = currentUser?.avatarUrl || currentUser?.profilePhotoUrl || '';
   const renderProfileAvatar = (rawUri, fallbackName, imgStyle, emojiSize = 22) => {
@@ -307,7 +256,6 @@ export default function CallTabScreen({
   const uniqueSentRequests = Array.from(
     new Map((sentRequests || []).map((r) => [String(r.id || r._id || r.requestId || r.to?.id || r.to?.name || Math.random()), r])).values()
   );
-
   // Actual online friends from database and realtime presence (strictly NO demo data)
   const displayFriends = uniqueFriends;
 
@@ -436,7 +384,7 @@ export default function CallTabScreen({
             </TouchableOpacity>
           </View>
 
-          {/* Practice Content Scroll: Recent Caller History + Guidelines */}
+          {/* Practice Guidelines */}
           <ScrollView
             contentContainerStyle={[
               styles.practiceContentScroll,
@@ -446,70 +394,6 @@ export default function CallTabScreen({
             showsVerticalScrollIndicator
             persistentScrollbar
           >
-            {practiceHistory && practiceHistory.length > 0 && (
-              <View style={{ marginBottom: 20 }}>
-                {practiceHistory.map((item) => {
-                  const isFriend = uniqueFriends.some((f) => String(f.id || f._id || f.name) === String(item.partnerId));
-                  const isSent = Boolean(sentMap[item.partnerId] || uniqueSentRequests.some((r) => String(r.to?.id || r.to?._id || r.to?.name) === String(item.partnerId)));
-                  const incomingReqFromPartner = uniquePendingRequests.find(
-                    (r) => String(r.from?.id || r.from?._id || r.from?.name || '') === String(item.partnerId)
-                  );
-                  return (
-                    <View key={item.id} style={styles.callerHistoryRow}>
-                      {/* Left: Memoji / Safe Avatar with Pro Crown */}
-                      <View style={styles.callerAvatarWrapper}>
-                        {renderProfileAvatar(item.partnerAvatar, item.partnerName, styles.callerAvatarImg, 24)}
-                        {item.isPro && (
-                          <View style={styles.callerCrownBadge}>
-                            <Text style={{ fontSize: 11 }}>👑</Text>
-                          </View>
-                        )}
-                      </View>
-
-                      {/* Center: Name & Date/Duration */}
-                      <View style={styles.callerInfoCol}>
-                        <Text style={styles.callerName}>{item.partnerName}</Text>
-                        <Text style={styles.callerDateText}>
-                          {item.dateText}
-                          {'\n'}
-                          <Text style={styles.callerDurationText}>{item.durationText}</Text>
-                        </Text>
-                      </View>
-
-                      {/* Right: Accept Request / Add Friend Action Button */}
-                      <View style={styles.callerActionBox}>
-                        {isFriend ? (
-                          <View style={styles.friendBadgeHistory}>
-                            <Ionicons name="checkmark-circle" size={14} color="#166534" style={{ marginRight: 4 }} />
-                            <Text style={styles.friendBadgeHistoryText}>Friends</Text>
-                          </View>
-                        ) : incomingReqFromPartner ? (
-                          <TouchableOpacity
-                            onPress={() => onAcceptFriendRequest && onAcceptFriendRequest(incomingReqFromPartner)}
-                            style={styles.respondBtn}
-                            activeOpacity={0.85}
-                          >
-                            <Text style={styles.respondBtnText}>Respond</Text>
-                          </TouchableOpacity>
-                        ) : (
-                          <TouchableOpacity
-                            onPress={() => handleSendRequestLocal({ id: item.partnerId, name: item.partnerName, isPracticeCall: true })}
-                            disabled={isSent}
-                            style={[styles.addFriendHistoryBtn, isSent && styles.addFriendHistoryBtnSent]}
-                            activeOpacity={0.85}
-                          >
-                            <Text style={[styles.addFriendHistoryBtnText, isSent && { color: '#FFFFFF' }]}>
-                              {isSent ? 'Request sent' : 'Add Friend'}
-                            </Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
-                    </View>
-                  );
-                })}
-              </View>
-            )}
-
             <Text style={styles.guidelinesTitle}>🌟 Practice Guidelines</Text>
             <View style={styles.guidelinesList}>
               {PRACTICE_GUIDELINES.map((guideline) => (
@@ -1353,17 +1237,6 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     paddingBottom: 220,
   },
-  practiceHistoryScroll: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-  },
-  callerHistoryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-  },
   wideContent: {
     width: '100%',
     maxWidth: 820,
@@ -1402,80 +1275,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#1E293B',
     lineHeight: 19,
-  },
-  callerAvatarWrapper: {
-    position: 'relative',
-  },
-  callerAvatarImg: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: '#EEF2FF',
-  },
-  callerCrownBadge: {
-    position: 'absolute',
-    top: -2,
-    right: -2,
-  },
-  callerInfoCol: {
-    flex: 1,
-    marginLeft: 14,
-  },
-  callerName: {
-    fontSize: 15.5,
-    fontWeight: '700',
-    color: '#1E293B',
-    marginBottom: 2,
-  },
-  callerDateText: {
-    fontSize: 13,
-    color: '#64748B',
-    lineHeight: 18,
-  },
-  callerDurationText: {
-    fontSize: 12.5,
-    color: '#64748B',
-  },
-  callerActionBox: {
-    marginLeft: 10,
-  },
-  respondBtn: {
-    backgroundColor: '#5B50E6',
-    paddingHorizontal: 18,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  respondBtnText: {
-    color: '#FFFFFF',
-    fontSize: 13.5,
-    fontWeight: '700',
-  },
-  addFriendHistoryBtn: {
-    backgroundColor: '#5B50E6',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  addFriendHistoryBtnSent: {
-    backgroundColor: '#10B981',
-  },
-  addFriendHistoryBtnText: {
-    color: '#FFFFFF',
-    fontSize: 13.5,
-    fontWeight: '700',
-  },
-  friendBadgeHistory: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#DCFCE7',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  friendBadgeHistoryText: {
-    color: '#166534',
-    fontSize: 12.5,
-    fontWeight: '700',
   },
   guidelineItemTitle: {
     fontWeight: '800',
