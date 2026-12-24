@@ -5187,6 +5187,7 @@ function App() {
       <View
         style={[
           styles.webShell,
+          ['login', 'register'].includes(screen) && styles.authWebShell,
           viewportWidth >= 640 && ['call-tab', 'discover'].includes(screen) && styles.responsiveWideShell,
         ]}
       >
@@ -5775,7 +5776,7 @@ function App() {
                     <Ionicons name={regProfileGenderDropdownOpen ? 'chevron-up' : 'chevron-down'} size={18} color={COLORS.textSecondary} />
                   </TouchableOpacity>
                   {regProfileGenderDropdownOpen && (
-                    <View style={{ marginTop: 6, borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, overflow: 'hidden' }}>
+                    <View style={{ marginTop: 6, borderWidth: 0, borderRadius: 12, overflow: 'hidden' }}>
                       {['male', 'female'].map((gender) => (
                         <TouchableOpacity
                           key={gender}
@@ -8870,6 +8871,10 @@ const styles = StyleSheet.create({
         }
       : {}),
   },
+  authWebShell: {
+    borderLeftWidth: 0,
+    borderRightWidth: 0,
+  },
   responsiveWideShell: {
     maxWidth: 460,
   },
@@ -8900,8 +8905,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
   },
 
   /* Welcome Screen Styles */
@@ -9046,8 +9049,6 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     paddingHorizontal: 22,
     paddingVertical: 26,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
     shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.08,
@@ -9068,8 +9069,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#F7F8FA',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
   },
   authBrandHeader: {
     alignItems: 'center',
@@ -9124,8 +9123,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFF0ED',
-    borderColor: '#FECDCA',
-    borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 10,
@@ -9154,14 +9151,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#F8FAFC',
-    borderWidth: 1.5,
-    borderColor: '#E2E8F0',
     borderRadius: 14,
     paddingHorizontal: 14,
     height: 52,
   },
   inputFieldBoxFocused: {
-    borderColor: COLORS.primary,
     backgroundColor: '#FFFFFF',
   },
   authInput: {
@@ -9170,6 +9164,12 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: COLORS.textPrimary,
     paddingVertical: 0,
+    ...(Platform.OS === 'web' ? {
+      borderWidth: 0,
+      outlineStyle: 'none',
+      outlineWidth: 0,
+      boxShadow: 'none',
+    } : {}),
   },
   passwordToggle: {
     padding: 6,
