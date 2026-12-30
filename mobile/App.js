@@ -406,6 +406,7 @@ try {
 const SESSION_TOKEN_KEY = 'bytalk_session_token';
 const SESSION_USER_KEY = 'bytalk_session_user';
 const SESSION_EXPIRES_KEY = 'bytalk_session_expires_at';
+const INSTALL_MARKER_KEY = 'bytalk_install_marker';
 const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
 const AI_FREE_MESSAGE_LIMIT = 5;
 const AI_FREE_CREDITS_KEY_PREFIX = 'bytalk_ai_free_credits_';
@@ -1880,6 +1881,21 @@ function App() {
     return !subscription.expiresAt || new Date(subscription.expiresAt) > new Date();
   }
 
+  function getDiscoverPlanLabel() {
+    if (!isPaidSubscriber()) return 'BYTALK Pro';
+    const duration = String(subscription?.duration || '').trim();
+    const planName = subscription?.plan?.name || 'BYTALK Premium';
+    if (!duration) return planName;
+    const lowerDuration = duration.toLowerCase();
+    if (lowerDuration.includes('basic') || lowerDuration.includes('plus') || lowerDuration.includes('pro')) {
+      return duration;
+    }
+    if (subscription?.plan?.id === 'pro') {
+      return `${duration} Pro`;
+    }
+    return duration;
+  }
+
   function getFreeTrialSecondsRemaining() {
     if (isPaidSubscriber()) return Infinity;
     return Math.max(0, FREE_TRIAL_TOTAL_SECONDS - usedFreeSeconds);
@@ -3246,6 +3262,17 @@ function App() {
         setSessionChecking(true);
       }
       try {
+        const installMarker = await authStorage.getItem(INSTALL_MARKER_KEY);
+        if (!installMarker) {
+          await clearSession();
+          await authStorage.setItem(INSTALL_MARKER_KEY, '1');
+          if (active) {
+            setScreen('welcome');
+            setSessionChecking(false);
+          }
+          return;
+        }
+
         const [token, expiryStr, savedUserStr] = await Promise.all([
           authStorage.getItem(SESSION_TOKEN_KEY),
           authStorage.getItem(SESSION_EXPIRES_KEY),
@@ -5911,22 +5938,22 @@ function App() {
                     )}
                   </LinearGradient>
                 </TouchableOpacity>
+
+                <View style={[styles.footerLinkRow, styles.signupSignInRow]}>
+                  <Text style={styles.footerLabel}>Already have an account? </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setRegError('');
+                      setScreen('login');
+                    }}
+                    activeOpacity={0.7}
+                    style={styles.signupSignInTouch}
+                  >
+                    <Text style={styles.footerLinkBold}>Sign In</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </Animated.View>
-
-              {/* Bottom Link to Login */}
-              <View style={[styles.footerLinkRow, styles.authFooterLinkRow]}>
-                <Text style={styles.footerLabel}>Already have an account? </Text>
-                <TouchableOpacity
-                  onPress={() => {
-                    setRegError('');
-                    setScreen('login');
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.footerLinkBold}>Sign In</Text>
-                </TouchableOpacity>
-              </View>
             </ScrollView>
           )}
 
@@ -6032,7 +6059,7 @@ function App() {
                 </View>
                 <View style={{ paddingHorizontal: 22, paddingTop: 12 }}>
                   <Btn
-                    label={subscription?.plan?.id === 'plus' || subscription?.plan?.id === 'pro' ? 'Manage BYTALK Premium' : 'Unlock video-call practice'}
+                    label={getDiscoverPlanLabel()}
                     outline
                     onPress={openSubscription}
                   />
@@ -9189,6 +9216,15 @@ const styles = StyleSheet.create({
     marginTop: 'auto',
     paddingTop: 28,
     paddingBottom: 4,
+  },
+  signupSignInRow: {
+    marginTop: 10,
+    paddingBottom: 0,
+  },
+  signupSignInTouch: {
+    minHeight: 44,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
   },
 
   /* Other Screens Styles */

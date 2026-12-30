@@ -257,7 +257,13 @@ export default function CallTabScreen({
     new Map((sentRequests || []).map((r) => [String(r.id || r._id || r.requestId || r.to?.id || r.to?.name || Math.random()), r])).values()
   );
   // Actual online friends from database and realtime presence (strictly NO demo data)
-  const displayFriends = uniqueFriends;
+  const normalizedFriendSearch = searchFriendText.trim().toLowerCase();
+  const displayFriends = normalizedFriendSearch
+    ? uniqueFriends.filter((friend) => {
+        const friendName = String(friend.displayName || friend.name || '').toLowerCase();
+        return friendName.includes(normalizedFriendSearch);
+      })
+    : uniqueFriends;
 
   return (
     <View style={styles.screenContainer}>
@@ -643,13 +649,39 @@ export default function CallTabScreen({
                 </TouchableOpacity>
               </View>
 
+              <View style={styles.friendSearchBar}>
+                <Ionicons name="search" size={18} color="#64748B" />
+                <TextInput
+                  value={searchFriendText}
+                  onChangeText={setSearchFriendText}
+                  placeholder="Search friends by name"
+                  placeholderTextColor="#94A3B8"
+                  style={styles.friendSearchInput}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {searchFriendText ? (
+                  <TouchableOpacity
+                    onPress={() => setSearchFriendText('')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear friend search"
+                  >
+                    <Ionicons name="close-circle" size={19} color="#94A3B8" />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+
               {/* Accepted Friends List */}
               {displayFriends.length === 0 ? (
                 <View style={styles.emptyRequestsContainer}>
                   <Ionicons name="chatbubbles-outline" size={38} color="#94A3B8" style={{ marginBottom: 6 }} />
-                  <Text style={styles.emptyRequestsTitle}>No accepted friends yet</Text>
+                  <Text style={styles.emptyRequestsTitle}>
+                    {normalizedFriendSearch ? 'No friends found' : 'No accepted friends yet'}
+                  </Text>
                   <Text style={styles.emptyRequestsSubtitle}>
-                    Practice with learners in the Practice tab and add them to your friends list to connect anytime!
+                    {normalizedFriendSearch
+                      ? 'Try a different name.'
+                      : 'Practice with learners in the Practice tab and add them to your friends list to connect anytime!'}
                   </Text>
                 </View>
               ) : (
@@ -1570,6 +1602,24 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     fontWeight: '700',
     color: '#64748B',
+  },
+  friendSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    marginBottom: 2,
+  },
+  friendSearchInput: {
+    flex: 1,
+    minWidth: 0,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    color: '#1E293B',
+    fontSize: 13,
   },
   refreshPillBtn: {
     flexDirection: 'row',
