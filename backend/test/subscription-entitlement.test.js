@@ -121,6 +121,7 @@ test('entitlementPayload accurately reflects admin PRO grant and expiry', () => 
   assert.equal(payload.plan.id, 'pro');
   assert.equal(payload.status, 'active');
   assert.equal(payload.provider, 'admin_grant');
+  assert.equal(payload.duration, '3 Months');
   assert.equal(canUseAudio(adminGrantedUser), true);
   assert.equal(canUseVideo(adminGrantedUser), true);
 });
@@ -139,6 +140,24 @@ test('entitlementPayload reverts to free when revoked or expired', () => {
   assert.equal(payload.status, 'inactive');
   assert.equal(canUseAudio(revokedUser), false);
   assert.equal(canUseVideo(revokedUser), false);
+});
+
+test('entitlementPayload recovers a missing duration from entitlement ID or purchase dates', () => {
+  const fromEntitlement = entitlementPayload({
+    subscriptionPlan: 'pro',
+    subscriptionStatus: 'active',
+    subscriptionExpiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+    subscriptionEntitlementId: 'bytalk_pro_3months',
+  });
+  const fromDates = entitlementPayload({
+    subscriptionPlan: 'pro',
+    subscriptionStatus: 'active',
+    subscriptionStartedAt: new Date('2026-01-01T00:00:00.000Z'),
+    subscriptionExpiresAt: new Date('2026-04-01T00:00:00.000Z'),
+  });
+
+  assert.equal(fromEntitlement.duration, '3 Months');
+  assert.equal(fromDates.duration, '3 Months');
 });
 
 test('free voice usage remains exhausted until the next UTC day', () => {

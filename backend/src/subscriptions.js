@@ -276,8 +276,24 @@ export function entitlementPayload(user, now = new Date()) {
   resetDailyFreeVoiceIfNeeded(user, now);
   const isPaid = subscription.plan.id !== 'free';
   const freeSecondsRemaining = getFreeTrialSecondsRemaining(user, now);
+  let duration = user?.subscriptionDuration || null;
+  if (!duration && user?.subscriptionEntitlementId) {
+    const entitlementId = String(user.subscriptionEntitlementId).toLowerCase();
+    if (entitlementId.includes('1year')) duration = '1 Year';
+    else if (entitlementId.includes('3months')) duration = '3 Months';
+    else if (entitlementId.includes('1month')) duration = '1 Month';
+  }
+  if (!duration && user?.subscriptionStartedAt && user?.subscriptionExpiresAt) {
+    const start = new Date(user.subscriptionStartedAt).getTime();
+    const end = new Date(user.subscriptionExpiresAt).getTime();
+    const days = Math.round((end - start) / (24 * 60 * 60 * 1000));
+    if (days >= 350) duration = '1 Year';
+    else if (days >= 80) duration = '3 Months';
+    else if (days >= 25) duration = '1 Month';
+  }
   return {
     ...subscription,
+    duration,
     isPaidSubscriber: isPaid,
     freeTrial: {
       totalSeconds: FREE_TRIAL_VOICE_SECONDS,
