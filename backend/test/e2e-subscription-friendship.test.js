@@ -73,6 +73,8 @@ test('E2E: Razorpay Callback handles success, web redirect, and failed/cancelled
   const htmlSuccess = await resSuccess.text();
   assert.ok(htmlSuccess.includes('Payment Successful!'), 'Should render Payment Successful');
   assert.ok(htmlSuccess.includes('returnToApp'), 'Should include returnToApp script');
+  assert.ok(htmlSuccess.includes('var isPaymentFailedOrCancelled = false'), 'Should pass cancellation state to returnToApp');
+  assert.ok(htmlSuccess.includes('var paymentId = "pay_test12345"'), 'Should pass payment id to returnToApp');
   assert.ok(htmlSuccess.includes('payment-success=true'), 'Should include payment-success flag');
   assert.ok(!htmlSuccess.includes('href="bytalk://'), 'Must not have broken href="bytalk://" link');
 

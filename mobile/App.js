@@ -6622,7 +6622,10 @@ function App() {
 
 
           {screen === 'chat' && (
-            <View style={[styles.chatWrapper, { flex: 1 }]}>
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'android' ? 'height' : undefined}
+              style={[styles.chatWrapper, { flex: 1 }]}
+            >
               {/* Clean White Top Header */}
               <View style={styles.chatHeader}>
                 <TouchableOpacity
@@ -6952,7 +6955,7 @@ function App() {
                   </TouchableOpacity>
                 </View>
               )}
-            </View>
+            </KeyboardAvoidingView>
           )}
 
           {screen === 'call-complete' && callCompletion && (
@@ -7987,7 +7990,10 @@ function App() {
           )}
 
           {screen === 'aiPractice' && (
-            <View style={styles.aiPracticeScreen}>
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'android' ? 'height' : undefined}
+              style={styles.aiPracticeScreen}
+            >
               {/* Header */}
               <View style={styles.aiHeaderContainer}>
                 <TouchableOpacity
@@ -8312,7 +8318,7 @@ function App() {
                   </View>
                 </>
               )}
-            </View>
+            </KeyboardAvoidingView>
           )}
 
           {screen === 'premium' && (
