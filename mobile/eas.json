@@ -1,3 +1,4 @@
+
 {
   "cli": {
     "version": ">= 16.0.0",
@@ -26,6 +27,7 @@
     },
     "production": {
       "developmentClient": false,
+      "autoIncrement": true,
       "env": {
         "EXPO_PUBLIC_API_URL": "https://bytalk-app.onrender.com"
       },
